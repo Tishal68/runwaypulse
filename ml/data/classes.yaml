@@ -1,0 +1,57 @@
+# RunwayPulse Canonical Airside Object Taxonomy
+# Used consistently across dataset conversion, validation, training, ONNX/TensorRT export, and backend inference.
+
+classes:
+  0: aircraft_surface
+  1: aircraft_airborne
+  2: ground_vehicle
+  3: person
+  4: wildlife_bird
+  5: fod_debris
+
+# Mapping from common public dataset labels (FOD-A Pascal VOC, COCO, Roboflow)
+source_mappings:
+  # FOD-A categories (all foreign object debris subtypes map to fod_debris)
+  bolt: fod_debris
+  nut: fod_debris
+  washer: fod_debris
+  screw: fod_debris
+  nail: fod_debris
+  wire: fod_debris
+  clamps: fod_debris
+  clamp: fod_debris
+  luggagepart: fod_debris
+  luggage_part: fod_debris
+  plasticpart: fod_debris
+  plastic_part: fod_debris
+  metalpart: fod_debris
+  metal_part: fod_debris
+  rock: fod_debris
+  wood: fod_debris
+  tire: fod_debris
+  cutter: fod_debris
+  wrench: fod_debris
+  plier: fod_debris
+  scissors: fod_debris
+  paintchip: fod_debris
+  paint_chip: fod_debris
+  fod: fod_debris
+  debris: fod_debris
+  # COCO / airside general classes
+  airplane: aircraft_surface
+  aircraft: aircraft_surface
+  truck: ground_vehicle
+  car: ground_vehicle
+  bus: ground_vehicle
+  van: ground_vehicle
+  tug: ground_vehicle
+  fuel_truck: ground_vehicle
+  follow_me: ground_vehicle
+  person: person
+  worker: person
+  bird: wildlife_bird
+  flock: wildlife_bird
+
+metadata_domains:
+  lighting: [day, dusk, night]
+  weather: [clear, rain, fog, glare]

@@ -118,3 +118,70 @@ export async function fetchBackendAlerts(baseUrl: string): Promise<HazardAlert[]
     return null;
   }
 }
+
+export async function calibrateRunwayHomography(
+  baseUrl: string,
+  runwayId: string,
+  points: Array<{ image_xy: [number, number]; world_xy_m: [number, number] }>,
+  apiKey?: string
+): Promise<{ ok: boolean; rmseM?: number; matrix?: number[][]; error?: string }> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return { ok: false, error: 'Invalid backend URL.' };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey) headers['X-API-Key'] = apiKey;
+      const res = await fetch(
+        `${normalized}/api/runways/${encodeURIComponent(runwayId)}/calibrate`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ points }),
+          signal: controller.signal,
+        }
+      );
+      if (!res.ok) {
+        return { ok: false, error: `Calibration failed (HTTP ${res.status}).` };
+      }
+      const data = (await res.json()) as {
+        reprojectionRmseM?: number;
+        homographyMatrix?: number[][];
+      };
+      return { ok: true, rmseM: data.reprojectionRmseM, matrix: data.homographyMatrix };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return { ok: false, error: 'Unable to reach calibration endpoint.' };
+  }
+}
+
+export async function fetchNearbyAdsb(baseUrl: string): Promise<unknown | null> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return null;
+  try {
+    const res = await fetchWithTimeout(`${normalized}/api/adsb/nearby`, 4000);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchBackendAnalyticsSummary(
+  baseUrl: string,
+  runway?: string
+): Promise<unknown | null> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return null;
+  const qs = runway ? `?runway=${encodeURIComponent(runway)}` : '';
+  try {
+    const res = await fetchWithTimeout(`${normalized}/api/analytics/summary${qs}`, 4000);
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}

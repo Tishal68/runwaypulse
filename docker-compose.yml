@@ -1,0 +1,72 @@
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-runwaypulse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-runwaypulse_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-runwaypulse}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-runwaypulse}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-runwaypulse}:${POSTGRES_PASSWORD:-runwaypulse_dev}@postgres:5432/${POSTGRES_DB:-runwaypulse}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:8080}
+      API_KEY: ${API_KEY:-}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-minioadmin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-minioadmin}
+      S3_BUCKET: ${S3_BUCKET:-runwaypulse-evidence}
+      ADSB_MODE: ${ADSB_MODE:-disabled}
+      ADSB_DUMP1090_URL: ${ADSB_DUMP1090_URL:-http://host.docker.internal:8080/data/aircraft.json}
+      ADSB_AIRPORT_LAT: ${ADSB_AIRPORT_LAT:-51.4700}
+      ADSB_AIRPORT_LON: ${ADSB_AIRPORT_LON:--0.4543}
+      ENABLE_SAHI: ${ENABLE_SAHI:-true}
+      MODEL_PATH: ${MODEL_PATH:-}
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:
+  miniodata:

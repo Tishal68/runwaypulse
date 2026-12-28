@@ -2,35 +2,48 @@
 
 ## Overview
 
-RunwayPulse is a React 19 + TypeScript + Vite 8 + Tailwind v4 airside computer vision console designed to operate in two modes:
+RunwayPulse supports two operating modes:
 
-1. **Local Video CV (Browser)** — Runs TensorFlow.js COCO-SSD (`lite_mobilenet_v2` or `mobilenet_v2`) directly in the browser on user-supplied or bundled runway video, with pixel-differencing motion fallback if WebGL/model initialization fails.
-2. **Live FastAPI Backend** — Connects over HTTP/MJPEG and WebSocket to an external Python FastAPI + YOLO11m inference service.
+1. **Local Video CV (Browser)** — Lazy-loads TensorFlow.js COCO-SSD (`lite_mobilenet_v2` or `mobilenet_v2`) directly in the browser on per-runway uploaded videos, with motion-masked selective background fallback and honest `UNCALIBRATED` markings.
+2. **Full FastAPI Engineering Backend (`backend/`)** — Connects over HTTP/MJPEG and WebSocket to a FastAPI service backed by **PostgreSQL + TimescaleDB** (SQLite for local zero-Docker dev), **MinIO/S3** (local disk fallback), **4-point DLT homography calibration**, **ByteTrack** Kalman tracking, **SAHI** tiled inference support, **camera health diagnostics**, optional **ADS-B** enrichment (`dump1090` / `opensky`), and **Prometheus `/metrics`**.
 
-## Layering
+## Monorepo Layout
 
-- `src/app/` — Root state coordination, theme persistence, clock/TOBT ticks, WebSocket wiring, and runway selection.
-- `src/components/` — Reusable shell UI (`Sidebar`, `TopBar`, `ErrorBoundary`).
-- `src/features/` — Self-contained operational views (`live-monitor`, `analytics`, `archive`, `hazards`, `turnaround`, `settings`).
-- `src/services/` — External boundaries (`videoDetector.ts` for TF.js, `backendClient.ts` for REST/WS URL validation & fetching).
-- `src/utils/` — Pure deterministic domain logic (`cvTracker.ts` for NMS/tracking/motion/CSV, `simulation.ts` for filtering/formatting/URL validation).
-- `src/types/` — Shared TypeScript domain contracts (`aviation.ts`).
+- `src/` — React 19 + TypeScript (strict) + Vite 8 + Tailwind v4 frontend console.
+- `tests/` — Frontend unit, monitoring, CV regression, and security test suites (`node:test`).
+- `scripts/benchmark.ts` — Scaling & performance benchmark harness.
+- `backend/` — FastAPI app, SQLAlchemy 2.0 ORM, Alembic migrations, CV modules (`homography.py`, `bytetrack.py`, `sahi_detector.py`, `camera_health.py`), ADS-B adapter, object storage, and pytest suites.
+- `ml/` — 6-class airside taxonomy, FOD-A downloader, VOC/COCO converter, validator, leak-free group splitter, YOLO11m & RT-DETR-l training scripts, ONNX/TensorRT exporter, and SAHI evaluation gates.
+- `docker-compose.yml` — TimescaleDB + MinIO + FastAPI backend + Nginx frontend.
 
-## Optional FastAPI Backend Contract
+## Backend API Contract
 
-| Endpoint | Protocol | Purpose |
+| Endpoint | Method | Purpose |
 | :--- | :--- | :--- |
-| `/health` | HTTP `GET` | Liveness & latency probe |
-| `/api/stream` | HTTP `GET` | MJPEG runway video feed |
-| `/ws/telemetry` | WebSocket | Live tracks, latency, FPS, ROT & event push |
-| `/api/flights` | HTTP `GET` | Flight archive movement history |
-| `/api/alerts` | HTTP `GET` | FOD, wildlife, and incursion alert queue |
+| `/health` | `GET` | Liveness, storage/DB backend, ADS-B mode, WS client count |
+| `/api/ready` | `GET` | Database connectivity & SAHI readiness |
+| `/metrics` | `GET` | Prometheus text exposition metrics |
+| `/api/runways` | `GET` | List persisted runway configurations & homography calibration |
+| `/api/runways/{id}/config` | `PUT` | Update ROI polygon, TDZ line, thresholds, RTSP source |
+| `/api/runways/{id}/calibrate` | `POST` | Solve 4-point DLT homography (pixel → meters) + reprojection RMSE |
+| `/api/flights` | `GET` / `POST` | Paginated flight records / ingest new movement |
+| `/api/flights/export.csv` | `GET` | RFC-4180 + CWE-1236 formula-safe CSV export |
+| `/api/alerts` | `GET` / `POST` | Hazard queue with 30s deduplication cooldown |
+| `/api/alerts/{id}/status` | `PATCH` | Audited state machine (`Open → Acknowledged → Dispatched → Resolved`) |
+| `/api/turnarounds` | `GET` | Stand turnaround list |
+| `/api/turnarounds/{id}/advance` | `PATCH` | Advance turnaround milestone |
+| `/api/analytics/summary` | `GET` | Server-computed avg ROT, linear-interpolated P90, SLA %, breakdowns |
+| `/api/adsb/nearby` | `GET` | Nearby aircraft from configured `dump1090` or `OpenSky` feed |
+| `/api/uploads/video` | `POST` | Magic-byte validated MP4/MOV/M4V/WebM upload to MinIO/S3 |
+| `/api/media/{key}` | `GET` | Path-traversal-safe evidence snapshot/video retrieval |
+| `/api/telemetry/ingest` | `POST` | Worker telemetry ingest → TimescaleDB + WebSocket fan-out |
+| `/api/stream/{id}` | `GET` | Returns honest `503` until a live RTSP CV worker is connected |
+| `/ws/telemetry` & `/ws/telemetry/{id}` | `WS` | Real-time telemetry stream with `ping`/`pong` and sequence numbers |
 
-All URLs constructed from user settings pass through `validateBackendUrl()`, rejecting non-HTTP(S) schemes, embedded credentials, and invalid inputs.
+## Security Boundaries
 
-## Key Improvement Opportunities (Roadmap)
-
-- Full WebSocket exponential backoff reconnect & runtime schema validation (e.g., Zod).
-- True per-runway video/object-URL map so uploaded clips stay attached per runway across switches.
-- Homography camera calibration for real-world meters/knots instead of screen-space heuristics.
-- Persistent database backend (PostgreSQL + Alembic) and decoupled YOLO11m + ByteTrack worker.
+- **Optional Auth**: Set `API_KEY` to require `X-API-Key` (constant-time `compare_digest`) on all mutating routes.
+- **CSV Export (CWE-1236)**: Formula neutralization on both frontend and backend exports.
+- **Uploads & Media**: Magic-byte validation (`ftyp` / EBML), max-size cap, UUID keys, strict path-traversal rejection.
+- **URL Validation**: `validateBackendUrl()` blocks non-HTTP(S) schemes, embedded credentials, and oversized URLs; Settings warns on plaintext remote `http://`.
+- **Operational Scope**: Decision-support / situational-awareness prototype — not certified for primary ATC separation control.

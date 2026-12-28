@@ -1,0 +1,13 @@
+# Ultralytics YOLO11m / RT-DETR dataset manifest for RunwayPulse
+path: ./datasets/runwaypulse_v1
+train: images/train
+val: images/val
+test: images/test
+
+names:
+  0: aircraft_surface
+  1: aircraft_airborne
+  2: ground_vehicle
+  3: person
+  4: wildlife_bird
+  5: fod_debris

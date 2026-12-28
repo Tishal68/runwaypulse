@@ -7,7 +7,7 @@ on:
     branches: [main]
 
 jobs:
-  verify:
+  frontend:
     runs-on: ubuntu-latest
 
     steps:
@@ -17,16 +17,16 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Type-check
+      - name: Type-check (strict)
         run: npm run typecheck
 
-      - name: Run unit & security tests
+      - name: Run frontend unit & security tests
         run: npm test
 
       - name: Build production bundle
@@ -34,3 +34,22 @@ jobs:
 
       - name: Security audit
         run: npm audit --audit-level=high
+
+  backend-and-ml:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install backend & ML test dependencies
+        run: pip install -r backend/requirements.txt pillow
+
+      - name: Run backend, CV, and ML pipeline tests
+        run: pytest -v backend/tests ml/tests

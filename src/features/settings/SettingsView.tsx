@@ -205,6 +205,24 @@ export function SettingsView({
                 FOD, wildlife, and incursion alert records
               </dd>
             </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <dt className="text-[#2563EB] dark:text-[#60A5FA]">POST /api/runways/:id/calibrate</dt>
+              <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
+                4-point DLT homography calibration (pixel → meters)
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/adsb/nearby</dt>
+              <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
+                Optional ADS-B feed (dump1090 / OpenSky)
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /metrics</dt>
+              <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
+                Prometheus telemetry, FPS, latency &amp; WS metrics
+              </dd>
+            </div>
           </dl>
         </div>
       </section>

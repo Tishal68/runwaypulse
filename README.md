@@ -93,15 +93,35 @@ Open `http://localhost:3000`.
 | `npm run audit` | Check npm dependencies for vulnerabilities |
 | `npm run clean` | Remove `dist/` build artifacts |
 
-## Optional FastAPI Backend Contract
+## Optional FastAPI + ByteTrack + TimescaleDB + MinIO + ADS-B Stack
 
-In **Settings → Live FastAPI Backend**, RunwayPulse expects a backend exposing:
+Run the full production backend stack with Docker Compose:
 
-- `GET /health`
-- `GET /api/stream` (MJPEG)
-- `WS /ws/telemetry`
-- `GET /api/flights`
-- `GET /api/alerts`
+```bash
+cp .env.example .env
+docker compose up --build
+```
+
+Services started:
+- **PostgreSQL + TimescaleDB** (`:5432`) — flights, alerts, immutable audit log, runway calibration, telemetry hypertable
+- **MinIO / S3** (`:9000` API, `:9001` console) — evidence snapshots & validated video uploads
+- **FastAPI Backend** (`:8000`) — REST, WebSocket telemetry, 4-point DLT homography calibration, ByteTrack, SAHI tiling, camera health, optional ADS-B (`dump1090` / `opensky`), Prometheus `/metrics`
+- **Nginx Frontend** (`:8080`) — built console proxying `/api/`, `/ws/`, `/health`, and `/metrics`
+
+### Local Backend Dev (No Docker)
+
+```bash
+py -3 -m venv backend/.venv
+backend/.venv/Scripts/pip install -r backend/requirements.txt pillow
+backend/.venv/Scripts/pytest -v backend/tests ml/tests
+backend/.venv/Scripts/uvicorn app.main:app --app-dir backend --reload
+```
+
+### ML Training & Export Pipeline (`ml/`)
+
+Includes a verified 6-class taxonomy (`aircraft_surface`, `aircraft_airborne`, `ground_vehicle`, `person`, `wildlife_bird`, `fod_debris`), **FOD-A** dataset downloader, VOC/COCO → YOLO converter, dataset validator with leakage detection, leak-free `camera_id:date` group splitter, **YOLO11m** & **RT-DETR-l** training scripts, **ONNX/TensorRT** exporter, and **SAHI** evaluation gate runner. See [`ml/README.md`](ml/README.md).
+
+> **Hardware Note:** Custom GPU training and TensorRT `.engine` compilation require an NVIDIA CUDA GPU; no fake weights or fabricated accuracy metrics are shipped.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for payload schemas and security notes.
 

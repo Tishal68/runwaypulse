@@ -27,3 +27,18 @@ Thumbs.db
 .playwright-cli/
 playwright-report/
 test-results/
+
+# Python backend & ML artifacts
+__pycache__/
+*.py[cod]
+.venv/
+backend/.venv/
+.pytest_cache/
+*.db
+*.sqlite3
+backend/storage/
+ml/datasets/
+ml/runs/
+ml/weights/*.pt
+ml/weights/*.onnx
+ml/weights/*.engine

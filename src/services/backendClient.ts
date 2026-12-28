@@ -1,0 +1,101 @@
+import type {
+  ConnectionTestResult,
+  FlightRecord,
+  HazardAlert,
+} from '../types/aviation';
+import { validateBackendUrl } from '../utils/simulation';
+
+export function buildStreamUrl(baseUrl: string): string {
+  const { normalized } = validateBackendUrl(baseUrl);
+  return `${normalized}/api/stream`;
+}
+
+export function buildWsTelemetryUrl(baseUrl: string): string {
+  const { normalized } = validateBackendUrl(baseUrl);
+  if (!normalized) return '';
+  const wsProto = normalized.startsWith('https://') ? 'wss://' : 'ws://';
+  const rest = normalized.replace(/^https?:\/\//, '');
+  return `${wsProto}${rest}/ws/telemetry`;
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 3500): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function testBackendConnection(rawUrl: string): Promise<ConnectionTestResult> {
+  const validated = validateBackendUrl(rawUrl);
+  if (!validated.valid) {
+    return { ok: false, message: validated.error ?? 'Invalid backend URL.' };
+  }
+
+  const base = validated.normalized;
+  const start = performance.now();
+
+  try {
+    const [healthRes, flightsRes, alertsRes] = await Promise.allSettled([
+      fetchWithTimeout(`${base}/health`, 3000),
+      fetchWithTimeout(`${base}/api/flights`, 3000),
+      fetchWithTimeout(`${base}/api/alerts`, 3000),
+    ]);
+
+    const latencyMs = Math.round(performance.now() - start);
+    const healthOk = healthRes.status === 'fulfilled' && healthRes.value.ok;
+    const flightsOk = flightsRes.status === 'fulfilled' && flightsRes.value.ok;
+    const alertsOk = alertsRes.status === 'fulfilled' && alertsRes.value.ok;
+
+    if (healthOk || flightsOk || alertsOk) {
+      return {
+        ok: true,
+        latencyMs,
+        message: `Connected to FastAPI backend (${latencyMs} ms).`,
+        endpoints: { health: healthOk, flights: flightsOk, alerts: alertsOk },
+      };
+    }
+
+    return {
+      ok: false,
+      latencyMs,
+      message:
+        'Backend responded without valid /health, /api/flights, or /api/alerts routes. Check FastAPI server logs and CORS headers.',
+      endpoints: { health: false, flights: false, alerts: false },
+    };
+  } catch {
+    return {
+      ok: false,
+      message: `Unable to reach ${base}. Ensure FastAPI + YOLO11m is running with CORS enabled, or continue in Simulated Demo mode.`,
+      endpoints: { health: false, flights: false, alerts: false },
+    };
+  }
+}
+
+export async function fetchBackendFlights(baseUrl: string): Promise<FlightRecord[] | null> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return null;
+  try {
+    const res = await fetchWithTimeout(`${normalized}/api/flights`, 4000);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchBackendAlerts(baseUrl: string): Promise<HazardAlert[] | null> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return null;
+  try {
+    const res = await fetchWithTimeout(`${normalized}/api/alerts`, 4000);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return Array.isArray(data) ? data : null;
+  } catch {
+    return null;
+  }
+}

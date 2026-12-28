@@ -1,0 +1,1157 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Move,
+  Pause,
+  Play,
+  RotateCcw,
+  Upload,
+  Video,
+  X,
+} from 'lucide-react';
+import { RUNWAY_GEOMETRIES } from '../data/seedData';
+import {
+  type DetectorEngineStatus,
+  VideoDetectorService,
+} from '../services/videoDetector';
+import type {
+  ActiveTrack,
+  CalibrationPoint,
+  ConnectionState,
+  DetectorSettings,
+  FlightRecord,
+  HazardAlert,
+  LiveEvent,
+  OperatingMode,
+  OverlayConfig,
+  RiskAssessment,
+  RunwayCalibration,
+  RunwayId,
+  VideoTimelineMarker,
+} from '../types/aviation';
+import {
+  createEmptyTrackerState,
+  matchDetectionsToTracks,
+  type PolygonPoint,
+  type TrackerState,
+} from '../utils/cvTracker';
+import { formatUtcTime } from '../utils/simulation';
+
+interface RunwayViewportProps {
+  runway: RunwayId;
+  tracks: ActiveTrack[];
+  overlays: OverlayConfig;
+  operatingMode: OperatingMode;
+  backendUrl: string;
+  connectionState: ConnectionState;
+  detectorSettings: DetectorSettings;
+  onSwitchToSimulation: () => void;
+  onDetectionUpdate: (payload: {
+    tracks: ActiveTrack[];
+    inferenceMs: number;
+    fps: number;
+    events: LiveEvent[];
+    completions: FlightRecord[];
+    engine: DetectorEngineStatus;
+    risk: RiskAssessment;
+  }) => void;
+  onSnapshotCaptured: (record: FlightRecord) => void;
+  onAutoIncursionAlert: (alert: HazardAlert) => void;
+}
+
+const VIEW_W = 1000;
+const VIEW_H = 562.5;
+
+function parseDefaultCalibration(runway: RunwayId): RunwayCalibration {
+  const geom = RUNWAY_GEOMETRIES[runway];
+  const roiPoints: CalibrationPoint[] = geom.roiPolygon
+    .trim()
+    .split(/\s+/)
+    .map((pair) => {
+      const [xs, ys] = pair.split(',');
+      return { x: Number(xs), y: Number(ys) };
+    });
+  return {
+    roiPoints,
+    tdzTop: { x: geom.tdzLine.x1, y: geom.tdzLine.y1 },
+    tdzBottom: { x: geom.tdzLine.x2, y: geom.tdzLine.y2 },
+  };
+}
+
+function loadCalibration(runway: RunwayId): RunwayCalibration {
+  try {
+    const raw = localStorage.getItem(`runwaypulse.cal.${runway}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as RunwayCalibration;
+      if (Array.isArray(parsed.roiPoints) && parsed.roiPoints.length >= 3 && parsed.tdzTop && parsed.tdzBottom) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to default geometry
+  }
+  return parseDefaultCalibration(runway);
+}
+
+function formatVideoTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const total = Math.floor(sec);
+  const mm = String(Math.floor(total / 60)).padStart(2, '0');
+  const ss = String(total % 60).padStart(2, '0');
+  return `${mm}:${ss}`;
+}
+
+export function RunwayViewport({
+  runway,
+  tracks,
+  overlays,
+  operatingMode,
+  backendUrl,
+  connectionState,
+  detectorSettings,
+  onSwitchToSimulation,
+  onDetectionUpdate,
+  onSnapshotCaptured,
+  onAutoIncursionAlert,
+}: RunwayViewportProps) {
+  const geom = RUNWAY_GEOMETRIES[runway];
+
+  const [calibration, setCalibration] = useState<RunwayCalibration>(() =>
+    loadCalibration(runway)
+  );
+  const [editingRoi, setEditingRoi] = useState(false);
+  const [dragTarget, setDragTarget] = useState<
+    | { type: 'roi'; index: number }
+    | { type: 'tdzTop' }
+    | { type: 'tdzBottom' }
+    | null
+  >(null);
+
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [localVideoUrl, setLocalVideoUrl] = useState<string | null>(null);
+  const [localVideoName, setLocalVideoName] = useState<string>('');
+  const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
+  const [videoError, setVideoError] = useState<string | null>(null);
+  const [mjpegError, setMjpegError] = useState(false);
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [engineStatus, setEngineStatus] = useState<DetectorEngineStatus>('initializing');
+  const [snapshotFlash, setSnapshotFlash] = useState(false);
+  const [markers, setMarkers] = useState<VideoTimelineMarker[]>([]);
+  const [riskLevel, setRiskLevel] = useState<RiskAssessment['level']>('CLEAR');
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const detectorRef = useRef<VideoDetectorService | null>(null);
+  const trackerRef = useRef<TrackerState>(createEmptyTrackerState());
+  const lastDetectAtRef = useRef<number>(0);
+  const isDetectingRef = useRef<boolean>(false);
+  const lastVideoTimeRef = useRef<number>(0);
+  const lastAutoCaptureAtRef = useRef<number>(0);
+  const fpsWindowRef = useRef<number[]>([]);
+
+  const onDetectionUpdateRef = useRef(onDetectionUpdate);
+  onDetectionUpdateRef.current = onDetectionUpdate;
+  const settingsRef = useRef(detectorSettings);
+  settingsRef.current = detectorSettings;
+  const onSnapshotRef = useRef(onSnapshotCaptured);
+  onSnapshotRef.current = onSnapshotCaptured;
+  const onAutoAlertRef = useRef(onAutoIncursionAlert);
+  onAutoAlertRef.current = onAutoIncursionAlert;
+
+  // Reload saved calibration on runway switch
+  useEffect(() => {
+    setCalibration(loadCalibration(runway));
+    setEditingRoi(false);
+    setMarkers([]);
+  }, [runway]);
+
+  // Persist calibration edits
+  useEffect(() => {
+    try {
+      localStorage.setItem(`runwaypulse.cal.${runway}`, JSON.stringify(calibration));
+    } catch {
+      // Ignore storage issues
+    }
+  }, [runway, calibration]);
+
+  const roiPercentPoints = useMemo<PolygonPoint[]>(
+    () =>
+      calibration.roiPoints.map((p) => ({
+        x: (p.x / VIEW_W) * 100,
+        y: (p.y / VIEW_H) * 100,
+      })),
+    [calibration.roiPoints]
+  );
+
+  const roiPolygonString = useMemo(
+    () => calibration.roiPoints.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join(' '),
+    [calibration.roiPoints]
+  );
+
+  const tripwireXPercent = useMemo(
+    () => ((calibration.tdzTop.x + calibration.tdzBottom.x) / 2 / VIEW_W) * 100,
+    [calibration.tdzTop.x, calibration.tdzBottom.x]
+  );
+
+  const activeVideoSrc = localVideoUrl;
+  const showMjpeg = operatingMode === 'backend' && !localVideoUrl && !mjpegError;
+  const cleanUrl = backendUrl.replace(/\/+$/, '');
+  const streamUrl = `${cleanUrl}/api/stream`;
+
+  // Revoke object URL on unmount to prevent memory leaks
+  useEffect(() => {
+    return () => {
+      if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+    };
+  }, [localVideoUrl]);
+
+  // Initialize / hot-switch TF.js COCO-SSD model when modelBase changes
+  useEffect(() => {
+    if (!detectorRef.current) {
+      detectorRef.current = new VideoDetectorService();
+    }
+    let active = true;
+    detectorRef.current.init(detectorSettings.modelBase).then((status) => {
+      if (active) setEngineStatus(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, [detectorSettings.modelBase]);
+
+  const captureVideoFrameDataUrl = useCallback((): string | undefined => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2) return undefined;
+    const canvas = document.createElement('canvas');
+    const w = 640;
+    const h = Math.round((video.videoHeight / video.videoWidth) * w) || 360;
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(video, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  }, []);
+
+  const resetTracker = useCallback(() => {
+    trackerRef.current = createEmptyTrackerState();
+    detectorRef.current?.resetMotionModel();
+    lastVideoTimeRef.current = 0;
+    setRiskLevel('CLEAR');
+    onDetectionUpdateRef.current({
+      tracks: [],
+      inferenceMs: 0,
+      fps: 0,
+      events: [],
+      completions: [],
+      engine: detectorRef.current?.getStatus() ?? 'initializing',
+      risk: {
+        level: 'CLEAR',
+        reason: 'Scanning runway feed',
+        minSeparationPct: null,
+        surfaceAircraftCount: 0,
+        airborneAircraftCount: 0,
+        vehicleCount: 0,
+        wildlifeCount: 0,
+        conflictTrackIds: [],
+        persistenceFrames: 0,
+      },
+    });
+  }, []);
+
+  useEffect(() => {
+    resetTracker();
+    setMarkers([]);
+  }, [activeVideoSrc, runway, resetTracker]);
+
+  // Continuous REAL frame-by-frame detection & debounced RIMCAS risk analysis
+  useEffect(() => {
+    if (showMjpeg || !activeVideoSrc) return;
+    let stopped = false;
+
+    const tick = async () => {
+      if (stopped) return;
+      const video = videoRef.current;
+      const detector = detectorRef.current;
+
+      if (
+        video &&
+        detector &&
+        !isDetectingRef.current &&
+        video.readyState >= 2 &&
+        video.videoWidth > 0
+      ) {
+        const now = performance.now();
+        if (now - lastDetectAtRef.current >= 320) {
+          isDetectingRef.current = true;
+          const prevVideoT = lastVideoTimeRef.current;
+          const curVideoT = video.currentTime;
+
+          if (curVideoT + 0.5 < prevVideoT) {
+            trackerRef.current = createEmptyTrackerState();
+            detector.resetMotionModel();
+          }
+
+          const dtSec =
+            curVideoT > prevVideoT
+              ? Math.min(curVideoT - prevVideoT, 1.5)
+              : Math.max(0.32, (now - lastDetectAtRef.current) / 1000);
+          lastVideoTimeRef.current = curVideoT;
+          lastDetectAtRef.current = now;
+
+          try {
+            const curSettings = settingsRef.current;
+            const result = await detector.detect(video, curSettings);
+            if (!stopped) {
+              setEngineStatus(result.engine);
+              const matched = matchDetectionsToTracks(
+                trackerRef.current,
+                result.detections,
+                dtSec,
+                runway,
+                roiPercentPoints,
+                tripwireXPercent,
+                formatUtcTime(new Date()),
+                geom.headingDeg,
+                {
+                  nmsIouThreshold: curSettings.nmsIouThreshold,
+                  incursionConfirmFrames: curSettings.incursionConfirmFrames,
+                }
+              );
+              trackerRef.current = matched.tracker;
+              setRiskLevel(matched.risk.level);
+
+              // Record seek-bar timeline markers for notable events
+              const newMarkers: VideoTimelineMarker[] = [];
+              for (const ev of matched.events) {
+                if (ev.severity === 'critical' || ev.severity === 'warning' || ev.message.includes('crossed')) {
+                  newMarkers.push({
+                    id: ev.id,
+                    videoTimeSec: curVideoT,
+                    label: ev.message,
+                    severity:
+                      ev.severity === 'critical'
+                        ? 'critical'
+                        : ev.severity === 'warning'
+                        ? 'caution'
+                        : 'info',
+                  });
+                }
+              }
+              if (newMarkers.length > 0) {
+                setMarkers((prev) => [...prev, ...newMarkers].slice(-24));
+              }
+
+              // Automated evidence capture on confirmed INCURSION transition (10s cooldown)
+              if (
+                matched.newIncursionTriggered &&
+                curSettings.autoCaptureIncursions &&
+                now - lastAutoCaptureAtRef.current > 10000
+              ) {
+                lastAutoCaptureAtRef.current = now;
+                const dataUrl = captureVideoFrameDataUrl();
+                const nowUtc = formatUtcTime(new Date());
+                const primary =
+                  matched.activeTracks.find((t) => t.incursionAlert) ??
+                  matched.activeTracks[0];
+
+                onSnapshotRef.current({
+                  id: `inc-snap-${Date.now()}`,
+                  timestampUtc: nowUtc,
+                  trackId: primary?.id ?? 'ROI',
+                  callsign: localVideoName || 'AUTO-EVIDENCE',
+                  aircraftType: matched.risk.conflictTrackIds.join(' + ') || 'Conflict',
+                  runway,
+                  operation: 'Incursion',
+                  touchdownQuality: 'N/A',
+                  rotSec: primary?.rotSec ?? 0,
+                  status: 'Alert',
+                  maxSpeedKt: primary?.speedKt ?? 0,
+                  tdzOffsetM: 0,
+                  exitTaxiway: formatVideoTime(curVideoT),
+                  confidence: primary?.confidence ?? 0.9,
+                  snapshotVariant: 'day',
+                  snapshotDataUrl: dataUrl,
+                  bboxSnapshot: primary
+                    ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
+                    : { x: 20, y: 40, w: 60, h: 35 },
+                  timeline: [
+                    {
+                      timeUtc: nowUtc,
+                      label: 'Confirmed incursion auto-captured',
+                      detail: matched.risk.reason,
+                      severity: 'critical',
+                    },
+                  ],
+                });
+
+                onAutoAlertRef.current({
+                  id: `hz-auto-${Date.now()}`,
+                  timestampUtc: nowUtc,
+                  category: 'Incursion',
+                  title: `Confirmed runway conflict on ${runway}`,
+                  description: matched.risk.reason,
+                  severity: 'Critical',
+                  status: 'Open',
+                  sector: `${runway} · Active ROI`,
+                  coordinates: `Video ${formatVideoTime(curVideoT)}`,
+                  confidence: primary?.confidence ?? 0.9,
+                  imageUrl: dataUrl,
+                  updatedAtUtc: nowUtc,
+                });
+              }
+
+              const tEnd = performance.now();
+              fpsWindowRef.current.push(tEnd);
+              fpsWindowRef.current = fpsWindowRef.current.filter((t) => tEnd - t <= 2000);
+              const measuredFps = Number(
+                Math.min(30, fpsWindowRef.current.length / 2).toFixed(1)
+              );
+
+              onDetectionUpdateRef.current({
+                tracks: matched.activeTracks,
+                inferenceMs: result.inferenceMs,
+                fps: measuredFps,
+                events: matched.events,
+                completions: matched.completions,
+                engine: result.engine,
+                risk: matched.risk,
+              });
+            }
+          } finally {
+            isDetectingRef.current = false;
+          }
+        }
+      }
+    };
+
+    const timer = window.setInterval(tick, 220);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    showMjpeg,
+    activeVideoSrc,
+    runway,
+    roiPercentPoints,
+    tripwireXPercent,
+    geom.headingDeg,
+    captureVideoFrameDataUrl,
+    localVideoName,
+  ]);
+
+  // Interactive ROI vertex dragging handlers
+  const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!dragTarget || !svgRef.current) return;
+    const rect = svgRef.current.getBoundingClientRect();
+    const x = Math.max(0, Math.min(VIEW_W, ((e.clientX - rect.left) / rect.width) * VIEW_W));
+    const y = Math.max(0, Math.min(VIEW_H, ((e.clientY - rect.top) / rect.height) * VIEW_H));
+
+    setCalibration((prev) => {
+      if (dragTarget.type === 'roi') {
+        const nextPts = prev.roiPoints.map((pt, i) =>
+          i === dragTarget.index ? { x, y } : pt
+        );
+        return { ...prev, roiPoints: nextPts };
+      }
+      if (dragTarget.type === 'tdzTop') return { ...prev, tdzTop: { x, y } };
+      return { ...prev, tdzBottom: { x, y } };
+    });
+  };
+
+  const handlePointerUp = () => setDragTarget(null);
+
+  const loadVideoFile = useCallback(
+    (file: File | undefined) => {
+      if (!file) return;
+      const isVideoMime = file.type.startsWith('video/');
+      const isVideoExt = /\.(mp4|webm|mov|m4v|ogv|ogg|mkv|avi)$/i.test(file.name);
+      if (!isVideoMime && !isVideoExt) return;
+      if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+      const url = URL.createObjectURL(file);
+      setLocalVideoUrl(url);
+      setLocalVideoName(file.name);
+      setVideoSize(null);
+      setVideoError(null);
+      setMjpegError(false);
+      setEditingRoi(false);
+      setIsPlaying(true);
+      setCurrentTime(0);
+      setDuration(0);
+      setMarkers([]);
+    },
+    [localVideoUrl]
+  );
+
+  const clearLocalVideo = () => {
+    if (localVideoUrl) URL.revokeObjectURL(localVideoUrl);
+    setLocalVideoUrl(null);
+    setLocalVideoName('');
+    setVideoSize(null);
+    setVideoError(null);
+    setEditingRoi(false);
+    setIsPlaying(true);
+    setCurrentTime(0);
+    setDuration(0);
+    setMarkers([]);
+    resetTracker();
+  };
+
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) {
+      video.play().catch(() => {});
+      setIsPlaying(true);
+    } else {
+      video.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  const handleSeek = (value: number) => {
+    const video = videoRef.current;
+    if (!video || !Number.isFinite(duration) || duration <= 0) return;
+    video.currentTime = value;
+    setCurrentTime(value);
+    trackerRef.current = createEmptyTrackerState();
+    detectorRef.current?.resetMotionModel();
+    lastVideoTimeRef.current = value;
+  };
+
+  const cycleSpeed = () => {
+    const next = playbackRate === 1 ? 1.5 : playbackRate === 1.5 ? 2 : playbackRate === 2 ? 0.5 : 1;
+    setPlaybackRate(next);
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  };
+
+  const captureManualSnapshot = () => {
+    const dataUrl = captureVideoFrameDataUrl();
+    if (!dataUrl) return;
+    const primary = tracks.find((t) => t.objectClass === 'aircraft') ?? tracks[0];
+    const nowUtc = formatUtcTime(new Date());
+
+    onSnapshotCaptured({
+      id: `snap-${Date.now()}`,
+      timestampUtc: nowUtc,
+      trackId: primary?.id ?? 'FRAME',
+      callsign: localVideoName || 'RUNWAY-CAM',
+      aircraftType: primary
+        ? `${primary.callsign} (${Math.round(primary.confidence * 100)}%)`
+        : 'Manual Capture',
+      runway,
+      operation:
+        riskLevel === 'INCURSION'
+          ? 'Incursion'
+          : primary?.operation === 'Takeoff'
+          ? 'Takeoff'
+          : 'Landing',
+      touchdownQuality: 'N/A',
+      rotSec: primary?.rotSec ?? 0,
+      status: riskLevel === 'INCURSION' ? 'Alert' : 'Cleared',
+      maxSpeedKt: primary?.speedKt ?? 0,
+      tdzOffsetM: 0,
+      exitTaxiway: formatVideoTime(currentTime),
+      confidence: primary?.confidence ?? 1,
+      snapshotVariant: 'day',
+      snapshotDataUrl: dataUrl,
+      bboxSnapshot: primary
+        ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
+        : { x: 25, y: 35, w: 50, h: 35 },
+      timeline: [
+        {
+          timeUtc: nowUtc,
+          label: 'Manual video snapshot',
+          detail: `Captured at ${formatVideoTime(currentTime)} (${tracks.length} active tracks, risk: ${riskLevel}).`,
+          severity: riskLevel === 'INCURSION' ? 'critical' : 'normal',
+        },
+      ],
+    });
+
+    setSnapshotFlash(true);
+    window.setTimeout(() => setSnapshotFlash(false), 320);
+  };
+
+  const engineLabel =
+    showMjpeg && connectionState === 'connected'
+      ? 'YOLO11m LIVE'
+      : engineStatus === 'coco_ssd_ready'
+      ? 'COCO-SSD CV'
+      : engineStatus === 'motion_fallback'
+      ? 'MOTION CV'
+      : 'LOADING CV...';
+
+  // Filter out noisy tiny generic motion specks in visual display unless confirmed
+  const visibleTracks = tracks.filter((t) => t.objectClass !== 'motion');
+
+  return (
+    <div className="space-y-2.5">
+      <div
+        data-testid="runway-viewport"
+        onDragOver={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }}
+        onDragLeave={() => setIsDraggingFile(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          loadVideoFile(e.dataTransfer.files?.[0]);
+        }}
+        className={`relative aspect-[16/9] w-full overflow-hidden rounded-lg border bg-[#020617] ${
+          riskLevel === 'INCURSION'
+            ? 'border-[#DC2626]'
+            : riskLevel === 'CAUTION'
+            ? 'border-[#D97706]'
+            : 'border-[#E2E8F0] dark:border-[#1E293B]'
+        }`}
+      >
+        {showMjpeg ? (
+          <img
+            src={streamUrl}
+            alt={`Live MJPEG stream from ${streamUrl}`}
+            referrerPolicy="no-referrer"
+            onError={() => setMjpegError(true)}
+            className="h-full w-full object-contain"
+          />
+        ) : activeVideoSrc ? (
+          <div className="flex h-full w-full items-center justify-center bg-[#020617]">
+            <div
+              className="relative max-h-full max-w-full"
+              style={
+                videoSize
+                  ? videoSize.w / videoSize.h >= 16 / 9
+                    ? { aspectRatio: `${videoSize.w} / ${videoSize.h}`, width: '100%', height: 'auto' }
+                    : { aspectRatio: `${videoSize.w} / ${videoSize.h}`, height: '100%', width: 'auto' }
+                  : { width: '100%', height: '100%' }
+              }
+            >
+              <video
+                ref={videoRef}
+                key={activeVideoSrc}
+                src={activeVideoSrc}
+                autoPlay
+                loop
+                muted
+                playsInline
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  setDuration(v.duration || 0);
+                  if (v.videoWidth > 0 && v.videoHeight > 0) {
+                    setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+                  }
+                  setVideoError(null);
+                  v.playbackRate = playbackRate;
+                }}
+                onError={() => {
+                  setVideoError(
+                    'This video format or codec could not be decoded by your browser. Try an H.264 MP4 or WebM file.'
+                  );
+                  setIsPlaying(false);
+                }}
+                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                onPlay={() => setIsPlaying(true)}
+                onPause={() => setIsPlaying(false)}
+                className="h-full w-full object-fill bg-slate-950"
+              />
+
+              {videoError && (
+                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-5 text-center">
+                  <div className="max-w-sm rounded-lg border border-slate-700 bg-[#0F172A] p-4 text-white">
+                    <p className="text-sm font-semibold">Unable to play video</p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-300">{videoError}</p>
+                    <div className="mt-3 flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Choose Another Video
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearLocalVideo}
+                        className="rounded-md border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Vector HUD & Interactive Calibration Layer (locked 1:1 to video frame) */}
+              {!videoError && (
+                <svg
+                  ref={svgRef}
+                  viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
+                  preserveAspectRatio="none"
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerLeave={handlePointerUp}
+                  className={`absolute inset-0 h-full w-full ${
+                    editingRoi ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+                  }`}
+                >
+            {(overlays.showRoi || editingRoi) && (
+              <g>
+                <polygon
+                  points={roiPolygonString}
+                  fill={
+                    riskLevel === 'INCURSION'
+                      ? 'rgba(220,38,38,0.16)'
+                      : riskLevel === 'CAUTION'
+                      ? 'rgba(217,119,6,0.1)'
+                      : 'rgba(37,99,235,0.06)'
+                  }
+                  stroke={
+                    riskLevel === 'INCURSION'
+                      ? '#EF4444'
+                      : riskLevel === 'CAUTION'
+                      ? '#F59E0B'
+                      : '#3B82F6'
+                  }
+                  strokeWidth="2"
+                  strokeDasharray="10 6"
+                />
+                {editingRoi &&
+                  calibration.roiPoints.map((pt, idx) => (
+                    <circle
+                      key={`roi-pt-${idx}`}
+                      cx={Math.max(12, Math.min(VIEW_W - 12, pt.x))}
+                      cy={Math.max(12, Math.min(VIEW_H - 12, pt.y))}
+                      r="9"
+                      fill="#2563EB"
+                      stroke="#FFFFFF"
+                      strokeWidth="2.5"
+                      className="cursor-grab active:cursor-grabbing"
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        setDragTarget({ type: 'roi', index: idx });
+                      }}
+                    />
+                  ))}
+              </g>
+            )}
+
+            {(overlays.showTdz || editingRoi) && (
+              <g>
+                <line
+                  x1={calibration.tdzTop.x}
+                  y1={calibration.tdzTop.y}
+                  x2={calibration.tdzBottom.x}
+                  y2={calibration.tdzBottom.y}
+                  stroke="#F59E0B"
+                  strokeWidth="2.5"
+                />
+                <circle
+                  cx={calibration.tdzTop.x}
+                  cy={calibration.tdzTop.y}
+                  r={editingRoi ? 8 : 4}
+                  fill="#F59E0B"
+                  stroke={editingRoi ? '#FFFFFF' : 'none'}
+                  strokeWidth="2"
+                  className={editingRoi ? 'cursor-grab' : ''}
+                  onPointerDown={
+                    editingRoi
+                      ? (e) => {
+                          e.stopPropagation();
+                          setDragTarget({ type: 'tdzTop' });
+                        }
+                      : undefined
+                  }
+                />
+                <circle
+                  cx={calibration.tdzBottom.x}
+                  cy={calibration.tdzBottom.y}
+                  r={editingRoi ? 8 : 4}
+                  fill="#F59E0B"
+                  stroke={editingRoi ? '#FFFFFF' : 'none'}
+                  strokeWidth="2"
+                  className={editingRoi ? 'cursor-grab' : ''}
+                  onPointerDown={
+                    editingRoi
+                      ? (e) => {
+                          e.stopPropagation();
+                          setDragTarget({ type: 'tdzBottom' });
+                        }
+                      : undefined
+                  }
+                />
+                <rect
+                  x={calibration.tdzTop.x - 54}
+                  y={calibration.tdzTop.y - 24}
+                  width="108"
+                  height="19"
+                  rx="3"
+                  fill="rgba(15,23,42,0.88)"
+                  stroke="#F59E0B"
+                  strokeWidth="1"
+                />
+                <text
+                  x={calibration.tdzTop.x}
+                  y={calibration.tdzTop.y - 11.5}
+                  textAnchor="middle"
+                  fill="#FCD34D"
+                  fontSize="9.5"
+                  fontFamily="IBM Plex Mono, monospace"
+                  fontWeight="600"
+                >
+                  DEP / TDZ LINE
+                </text>
+              </g>
+            )}
+
+            {overlays.showVectors &&
+              visibleTracks.map((track) => {
+                const vx = track.vx ?? 0;
+                const vy = track.vy ?? 0;
+                if (Math.hypot(vx, vy) < 0.35) return null;
+                const cx = ((track.x + track.w / 2) / 100) * VIEW_W;
+                const cy = ((track.y + track.h / 2) / 100) * VIEW_H;
+                const dx = Math.max(-90, Math.min(90, vx * 14));
+                const dy = Math.max(-70, Math.min(70, vy * 8));
+                const stroke = track.incursionAlert
+                  ? '#EF4444'
+                  : track.riskLevel === 'CAUTION'
+                  ? '#F59E0B'
+                  : '#38BDF8';
+                return (
+                  <g key={`vec-${track.id}`}>
+                    <line
+                      x1={cx}
+                      y1={cy}
+                      x2={cx + dx}
+                      y2={cy + dy}
+                      stroke={stroke}
+                      strokeWidth="2.2"
+                    />
+                    <circle cx={cx + dx} cy={cy + dy} r="3.5" fill={stroke} />
+                  </g>
+                );
+              })}
+                </svg>
+              )}
+
+              {/* Bounding Boxes for real tracked objects (locked 1:1 to video frame) */}
+              {overlays.showTracks && !videoError && (
+                <div className="pointer-events-none absolute inset-0">
+                  {visibleTracks.map((track) => {
+                    const isIncursion = track.riskLevel === 'INCURSION';
+                    const isCaution = track.riskLevel === 'CAUTION';
+                    const isWildlife = track.objectClass === 'wildlife';
+                    const isVehicle = track.objectClass === 'vehicle';
+
+                    const borderClass = isIncursion
+                      ? 'border-[#DC2626]'
+                      : isCaution || isWildlife || isVehicle
+                      ? 'border-[#D97706]'
+                      : track.inRoi
+                      ? 'border-[#2563EB]'
+                      : 'border-[#059669]';
+                    const tagBgClass = isIncursion
+                      ? 'bg-[#DC2626] text-white'
+                      : isCaution || isWildlife || isVehicle
+                      ? 'bg-[#D97706] text-white'
+                      : track.inRoi
+                      ? 'bg-[#2563EB] text-white'
+                      : 'bg-[#059669] text-white';
+
+                    return (
+                      <div
+                        key={`bbox-${track.id}`}
+                        style={{
+                          left: `${track.x}%`,
+                          top: `${track.y}%`,
+                          width: `${track.w}%`,
+                          height: `${track.h}%`,
+                        }}
+                        className={`absolute border-[2px] transition-all duration-150 ${borderClass}`}
+                      >
+                        <div
+                          className={`absolute -top-5 sm:-top-6 left-0 flex items-center gap-1 sm:gap-1.5 rounded-t px-1.5 py-0.5 font-mono text-[9px] sm:text-[10px] font-medium tabular-nums whitespace-nowrap shadow-xs ${tagBgClass}`}
+                        >
+                          <span>{track.id}</span>
+                          <span className="hidden sm:inline opacity-85">{track.callsign}</span>
+                          <span className="opacity-90">{Math.round(track.confidence * 100)}%</span>
+                          {track.inRoi && !track.isAirborne && track.rotSec > 0 && (
+                            <span className="hidden sm:inline border-l border-white/30 pl-1.5">
+                              ROT {track.rotSec.toFixed(1)}s
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="hidden sm:block absolute -bottom-5 left-0 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[10px] text-slate-100 tabular-nums whitespace-nowrap">
+                          {track.isAirborne ? 'Airborne Climb' : track.phase}
+                          {track.speedKt > 0 ? ` · ${track.speedKt} kt` : ''}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="relative h-full w-full">
+            <img
+              src={runway === 'RWY 09R' ? geom.nightImage : geom.dayImage}
+              alt={`${runway} standby camera view`}
+              referrerPolicy="no-referrer"
+              className="h-full w-full object-cover opacity-35"
+            />
+            <div className="absolute inset-0 flex items-center justify-center p-4">
+              <div className="max-w-md rounded-lg border border-slate-700/90 bg-slate-950/85 px-6 py-5 text-center text-white backdrop-blur-xs">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-md border border-[#3B82F6]/40 bg-[#1E3A8A]/40 text-[#93C5FD]">
+                  <Upload className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <p className="mt-3 text-sm font-semibold">Load any video to monitor {runway}</p>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  Drag &amp; drop or select any MP4, WebM, MOV, M4V, or MKV clip. Real-time object tracking, ROT timing, and incursion alerts run locally on your footage.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload Video
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {snapshotFlash && <div className="pointer-events-none absolute inset-0 bg-white/40" />}
+
+        <div
+          className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-slate-950/65 to-transparent"
+          aria-hidden="true"
+        />
+
+        {/* Top HUD label & actions bar */}
+        <div className="absolute inset-x-2.5 sm:inset-x-3 top-2.5 sm:top-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 font-mono text-[10px] sm:text-[11px] font-medium text-white tabular-nums">
+            <span className="rounded bg-slate-950/75 px-2 py-1 backdrop-blur-[2px] whitespace-nowrap shrink-0">
+              {runway} · {activeVideoSrc || showMjpeg ? engineLabel : 'READY FOR VIDEO'}
+            </span>
+            {localVideoUrl && (
+              <span className="hidden md:inline-flex items-center gap-1.5 rounded bg-[#2563EB]/90 px-2 py-1 text-white min-w-0">
+                <Video className="h-3 w-3 shrink-0" />
+                <span className="max-w-[140px] truncate">{localVideoName}</span>
+                <button
+                  type="button"
+                  onClick={clearLocalVideo}
+                  aria-label="Unload video"
+                  className="ml-0.5 hover:opacity-80 cursor-pointer shrink-0"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            )}
+            {riskLevel === 'INCURSION' && (
+              <span className="rounded bg-[#DC2626] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
+                <span className="sm:hidden">INCURSION</span>
+                <span className="hidden sm:inline">CONFIRMED INCURSION</span>
+              </span>
+            )}
+            {riskLevel === 'CAUTION' && (
+              <span className="rounded bg-[#D97706] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
+                CAUTION
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {activeVideoSrc && !showMjpeg && (
+              <button
+                type="button"
+                onClick={() => setEditingRoi((v) => !v)}
+                aria-pressed={editingRoi}
+                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap ${
+                  editingRoi
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-slate-950/75 text-white hover:bg-slate-900'
+                }`}
+              >
+                <Move className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">{editingRoi ? 'Done ROI' : 'Edit ROI'}</span>
+              </button>
+            )}
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="video/*,.mp4,.webm,.mov,.m4v,.ogv,.ogg,.mkv,.avi"
+              className="hidden"
+              onChange={(e) => {
+                loadVideoFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{localVideoUrl ? 'Change Video' : 'Load Video'}</span>
+            </button>
+
+            {activeVideoSrc && !showMjpeg && (
+              <button
+                type="button"
+                onClick={captureManualSnapshot}
+                title="Save frame snapshot to Flight Archive"
+                aria-label="Capture snapshot"
+                className="inline-flex items-center gap-1.5 rounded bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Snapshot</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* ROI calibration hint banner */}
+        {editingRoi && (
+          <div className="absolute inset-x-3 bottom-3 flex items-center justify-between gap-2 rounded-md border border-[#60A5FA]/60 bg-slate-950/88 px-3 py-2 text-[11px] text-slate-100 backdrop-blur-xs">
+            <span>Drag blue corner handles to fit Runway ROI or orange dots to reposition the Dep/TDZ line.</span>
+            <button
+              type="button"
+              onClick={() => setCalibration(parseDefaultCalibration(runway))}
+              className="rounded border border-slate-600 px-2 py-0.5 font-medium hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              Reset ROI
+            </button>
+          </div>
+        )}
+
+        {operatingMode === 'backend' && mjpegError && !localVideoUrl && (
+          <div className="absolute inset-0 flex items-center justify-center bg-slate-950/80 p-6 text-center">
+            <div className="max-w-md rounded-lg border border-slate-700 bg-[#0F172A] p-5 text-white">
+              <h3 className="text-sm font-semibold">Live FastAPI stream unavailable</h3>
+              <p className="mt-1.5 text-xs text-slate-300 leading-relaxed">
+                Unable to connect to <span className="font-mono">{streamUrl}</span>. Start your local FastAPI + YOLO11m server or switch back to Video Monitor mode.
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMjpegError(false)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Retry Stream
+                </button>
+                <button
+                  type="button"
+                  onClick={onSwitchToSimulation}
+                  className="rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] cursor-pointer"
+                >
+                  Use Video Monitor
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isDraggingFile && (
+          <div className="absolute inset-0 flex items-center justify-center border-2 border-dashed border-[#60A5FA] bg-[#0F172A]/85 backdrop-blur-xs">
+            <div className="text-center text-white">
+              <Upload className="mx-auto h-8 w-8 text-[#60A5FA]" />
+              <p className="mt-2 text-sm font-semibold">Drop any video to monitor</p>
+              <p className="mt-0.5 text-xs text-slate-300">
+                Real-time object detection runs automatically on your video frames
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Playback & Event-Marked Timeline Scrubber */}
+      {!showMjpeg && activeVideoSrc && (
+        <div className="flex items-center gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <button
+            type="button"
+            onClick={togglePlay}
+            aria-label={isPlaying ? 'Pause video' : 'Play video'}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:bg-slate-100 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:hover:bg-slate-700 cursor-pointer"
+          >
+            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          </button>
+
+          <span className="font-mono text-[11px] tabular-nums text-[#475569] dark:text-[#CBD5E1] whitespace-nowrap">
+            {formatVideoTime(currentTime)}
+          </span>
+
+          <div className="relative flex-1 flex items-center">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(1, duration)}
+              step={0.1}
+              value={Math.min(currentTime, Math.max(1, duration))}
+              onChange={(e) => handleSeek(Number(e.target.value))}
+              aria-label="Seek video timeline"
+              className="relative z-10 h-1.5 w-full cursor-pointer accent-[#2563EB]"
+            />
+            {/* Real clickable incident/crossing tick markers */}
+            {duration > 0 &&
+              markers.map((m) => {
+                const leftPct = Math.max(0, Math.min(100, (m.videoTimeSec / duration) * 100));
+                const color =
+                  m.severity === 'critical'
+                    ? 'bg-[#DC2626]'
+                    : m.severity === 'caution'
+                    ? 'bg-[#D97706]'
+                    : 'bg-[#2563EB]';
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={`${formatVideoTime(m.videoTimeSec)} — ${m.label}`}
+                    onClick={() => handleSeek(m.videoTimeSec)}
+                    style={{ left: `${leftPct}%` }}
+                    aria-label={`Jump to ${m.label}`}
+                    className={`absolute -top-2 z-20 h-2.5 w-1.5 -translate-x-1/2 rounded-xs ${color} opacity-85 hover:opacity-100 cursor-pointer`}
+                  />
+                );
+              })}
+          </div>
+
+          <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
+            {formatVideoTime(duration)}
+          </span>
+
+          <button
+            type="button"
+            onClick={cycleSpeed}
+            title="Cycle playback speed"
+            className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#0F172A] hover:bg-slate-100 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] cursor-pointer whitespace-nowrap"
+          >
+            {playbackRate}x
+          </button>
+
+          {localVideoUrl && (
+            <button
+              type="button"
+              onClick={clearLocalVideo}
+              className="hidden sm:inline text-[11px] font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
+            >
+              Unload
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

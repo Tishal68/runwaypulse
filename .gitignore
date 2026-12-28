@@ -1,9 +1,29 @@
+# Dependencies
 node_modules/
-build/
+
+# Build & output
 dist/
+build/
 coverage/
-.DS_Store
-*.log
-.env*
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
 !.env.example
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Test / browser tooling artifacts
 .playwright-cli/
+playwright-report/
+test-results/

@@ -1,6 +1,7 @@
 import { ArrowRight, Check } from 'lucide-react';
-import type { TurnaroundAircraft } from '../types/aviation';
-import { formatCountdown } from '../utils/simulation';
+import type { TurnaroundAircraft } from '../../types/aviation';
+import { formatCountdown } from '../../utils/simulation';
+import { ProvenanceBadge } from '../../components/ProvenanceBadge';
 
 interface TurnaroundViewProps {
   aircraft: TurnaroundAircraft[];
@@ -34,10 +35,11 @@ export function TurnaroundView({ aircraft, onAdvanceMilestone }: TurnaroundViewP
             >
               {/* Header row */}
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <h2 className="font-mono text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
                     {ac.flightNumber}
                   </h2>
+                  <ProvenanceBadge source={ac.source ?? 'demo'} />
                   <span className="text-[13px] font-medium text-[#475569] dark:text-[#CBD5E1]">
                     {ac.aircraftType}
                   </span>

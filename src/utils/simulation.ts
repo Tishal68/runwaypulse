@@ -8,6 +8,7 @@ import type {
   TouchdownQuality,
   TurnaroundAircraft,
 } from '../types/aviation';
+export { validateBackendUrl } from './validators';
 
 export interface SimulationState {
   runway: RunwayId;
@@ -62,8 +63,9 @@ export function computePerspectiveScale(yPercent: number, horizonY: number): num
 }
 
 export function transitionAlertStatus(status: AlertStatus): AlertStatus {
-  if (status === 'Open') return 'Dispatched';
-  if (status === 'Dispatched') return 'Cleared';
+  if (status === 'Open') return 'Acknowledged';
+  if (status === 'Acknowledged') return 'Dispatched';
+  if (status === 'Dispatched') return 'Resolved';
   return 'Open';
 }
 
@@ -113,37 +115,7 @@ export function advanceTurnaroundMilestone(
   };
 }
 
-export function validateBackendUrl(rawUrl: string): {
-  valid: boolean;
-  normalized: string;
-  error?: string;
-} {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    return { valid: false, normalized: '', error: 'Enter a FastAPI backend URL (e.g., http://localhost:8000).' };
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return {
-        valid: false,
-        normalized: trimmed,
-        error: 'URL must start with http:// or https://',
-      };
-    }
-    const cleanPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
-    return {
-      valid: true,
-      normalized: `${parsed.protocol}//${parsed.host}${cleanPath}`,
-    };
-  } catch {
-    return {
-      valid: false,
-      normalized: trimmed,
-      error: 'Invalid URL format. Example: http://localhost:8000',
-    };
-  }
-}
+
 
 export function buildInitialTracks(runway: RunwayId): ActiveTrack[] {
   const heading = runway === 'RWY 27L' ? 271 : 91;

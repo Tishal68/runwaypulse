@@ -10,7 +10,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { RunwayViewport } from './RunwayViewport';
-import type { DetectorEngineStatus } from '../services/videoDetector';
+import type { DetectorEngineStatus } from '../../services/videoDetector';
 import type {
   ActiveTrack,
   ConnectionState,
@@ -18,17 +18,22 @@ import type {
   FlightRecord,
   HazardAlert,
   LiveEvent,
+  MonitoringState,
   OperatingMode,
   OverlayConfig,
   RiskAssessment,
   RunwayId,
-} from '../types/aviation';
-import { DEFAULT_DETECTOR_SETTINGS } from '../utils/cvTracker';
+  VideoSourceMeta,
+} from '../../types/aviation';
+import { DEFAULT_DETECTOR_SETTINGS } from '../../utils/cvTracker';
+import { MAX_EVENTS_BUFFER } from '../../utils/runwayStore';
+import { RunwaySchematic } from './RunwaySchematic';
 
 interface LiveMonitorViewProps {
   runway: RunwayId;
   tracks: ActiveTrack[];
   events: LiveEvent[];
+  eventsTruncated: boolean;
   overlays: OverlayConfig;
   onToggleOverlay: (key: keyof OverlayConfig) => void;
   movementsToday: number;
@@ -36,6 +41,7 @@ interface LiveMonitorViewProps {
   latencyMs: number;
   activeAlertsCount: number;
   operatingMode: OperatingMode;
+  monitoringState: MonitoringState;
   backendUrl: string;
   connectionState: ConnectionState;
   engineStatus: DetectorEngineStatus;
@@ -45,6 +51,7 @@ interface LiveMonitorViewProps {
   onSwitchToSimulation: () => void;
   onOpenAlerts: () => void;
   onDetectionUpdate: (payload: {
+    runway: RunwayId;
     tracks: ActiveTrack[];
     inferenceMs: number;
     fps: number;
@@ -52,6 +59,13 @@ interface LiveMonitorViewProps {
     completions: FlightRecord[];
     engine: DetectorEngineStatus;
     risk: RiskAssessment;
+    heartbeatMs?: number;
+  }) => void;
+  onVideoStatusChange: (payload: {
+    runway: RunwayId;
+    videoSource: VideoSourceMeta | null;
+    videoPaused: boolean;
+    videoBuffering: boolean;
   }) => void;
   onSnapshotCaptured: (record: FlightRecord) => void;
   onAutoIncursionAlert: (alert: HazardAlert) => void;
@@ -80,6 +94,7 @@ export function LiveMonitorView({
   runway,
   tracks,
   events,
+  eventsTruncated,
   overlays,
   onToggleOverlay,
   movementsToday,
@@ -87,6 +102,7 @@ export function LiveMonitorView({
   latencyMs,
   activeAlertsCount,
   operatingMode,
+  monitoringState,
   backendUrl,
   connectionState,
   engineStatus,
@@ -96,6 +112,7 @@ export function LiveMonitorView({
   onSwitchToSimulation,
   onOpenAlerts,
   onDetectionUpdate,
+  onVideoStatusChange,
   onSnapshotCaptured,
   onAutoIncursionAlert,
 }: LiveMonitorViewProps) {
@@ -113,7 +130,9 @@ export function LiveMonitorView({
         : 'COCO-SSD Fast'
       : engineStatus === 'motion_fallback'
       ? 'Motion CV'
-      : 'Loading model';
+      : latencyMs > 0
+      ? 'Loading model'
+      : 'Standby';
 
   const hudToggles: Array<{
     key: keyof OverlayConfig;
@@ -125,6 +144,8 @@ export function LiveMonitorView({
     { key: 'showTracks', label: 'Track IDs', icon: BoxSelect },
     { key: 'showVectors', label: 'Motion Vector', icon: Compass },
   ];
+
+  const isFeedLive = monitoringState === 'LOCAL_CV_LIVE' || monitoringState === 'BACKEND_LIVE';
 
   const riskBadge =
     riskAssessment.level === 'INCURSION'
@@ -144,6 +165,15 @@ export function LiveMonitorView({
             'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/40 dark:text-[#FCD34D]',
           barClass: 'bg-[#D97706]',
           textClass: 'text-[#D97706] dark:text-[#FBBF24]',
+        }
+      : !isFeedLive
+      ? {
+          label: monitoringState === 'OFFLINE' ? 'OFFLINE' : 'STANDBY',
+          icon: Minus,
+          badgeClass:
+            'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]',
+          barClass: 'bg-[#94A3B8]',
+          textClass: 'text-[#64748B] dark:text-[#94A3B8]',
         }
       : {
           label: 'CLEAR',
@@ -414,8 +444,15 @@ export function LiveMonitorView({
             detectorSettings={detectorSettings}
             onSwitchToSimulation={onSwitchToSimulation}
             onDetectionUpdate={onDetectionUpdate}
+            onVideoStatusChange={onVideoStatusChange}
             onSnapshotCaptured={onSnapshotCaptured}
             onAutoIncursionAlert={onAutoIncursionAlert}
+          />
+
+          <RunwaySchematic
+            runway={runway}
+            tracks={tracks}
+            monitoringState={monitoringState}
           />
 
           {/* KPI strip directly below the viewport */}
@@ -428,7 +465,11 @@ export function LiveMonitorView({
                 {activeAircraftCount}
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA] tabular-nums whitespace-nowrap">
-                {activeRotTrack ? `${activeRotTrack.id} in ROI` : 'Scanning feed'}
+                {activeRotTrack
+                  ? `${activeRotTrack.id} in ROI`
+                  : latencyMs > 0 || tracks.length > 0
+                  ? 'Scanning feed'
+                  : 'Awaiting feed'}
               </div>
             </div>
 
@@ -437,7 +478,7 @@ export function LiveMonitorView({
                 {activeRotTrack ? 'Live ROT (sec)' : 'Last ROT (sec)'}
               </div>
               <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                {displayedRot.toFixed(1)}
+                {displayedRot > 0 ? displayedRot.toFixed(1) : '—'}
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-[#059669] dark:text-[#34D399] tabular-nums whitespace-nowrap">
                 Target &le; 50.0s
@@ -466,7 +507,14 @@ export function LiveMonitorView({
                   ms
                 </span>
               </div>
-              <div className="mt-0.5 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
+              <div
+                title={
+                  detectorLabel === 'Standby'
+                    ? 'TF.js COCO-SSD model lazy-loads only when a video is added'
+                    : detectorLabel
+                }
+                className="mt-0.5 truncate font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]"
+              >
                 {detectorLabel}
               </div>
             </div>
@@ -589,13 +637,25 @@ export function LiveMonitorView({
                 Live Event Ticker
               </h2>
               <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                {events.length} events
+                {events.length}{eventsTruncated ? `/${MAX_EVENTS_BUFFER}` : ''} events
               </span>
             </div>
 
+            {eventsTruncated && (
+              <div className="border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-1.5 text-[11px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
+                Showing newest {MAX_EVENTS_BUFFER} events (in-memory buffer cap reached).
+              </div>
+            )}
+
             <div className="console-scroll flex-1 max-h-[340px] overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
               {events.map((evt) => {
-                const sev = SEVERITY_TEXT[evt.severity];
+                const isSystem = evt.trackId === 'SYSTEM';
+                const sev = isSystem
+                  ? {
+                      label: 'SYSTEM',
+                      className: 'text-[#64748B] dark:text-[#94A3B8]',
+                    }
+                  : SEVERITY_TEXT[evt.severity];
                 return (
                   <div
                     key={evt.id}

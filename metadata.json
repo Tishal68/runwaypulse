@@ -1,6 +1,0 @@
-{
-  "name": "RunwayPulse",
-  "description": "Airside computer vision monitoring console for real-time flight landings, takeoffs, Runway Occupancy Time (ROT), and runway incursion alerts.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

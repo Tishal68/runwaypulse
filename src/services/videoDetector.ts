@@ -1,5 +1,4 @@
-import * as tf from '@tensorflow/tfjs';
-import * as cocoSsd from '@tensorflow-models/coco-ssd';
+import type * as cocoSsdTypes from '@tensorflow-models/coco-ssd';
 import type { DetectorSettings, ObjectClass } from '../types/aviation';
 import {
   applyNMS,
@@ -19,7 +18,7 @@ const RELEVANT_CLASSES: Record<string, ObjectClass> = {
   truck: 'vehicle',
   car: 'vehicle',
   bus: 'vehicle',
-  person: 'vehicle',
+  person: 'person',
   bird: 'wildlife',
 };
 
@@ -29,8 +28,13 @@ export interface DetectionFrameResult {
   engine: DetectorEngineStatus;
 }
 
+/**
+ * Browser CV detector service.
+ * TensorFlow.js and COCO-SSD are dynamically imported ONLY when init() is called
+ * (i.e. when a user actually loads a local video), keeping initial page load lean.
+ */
 export class VideoDetectorService {
-  private model: cocoSsd.ObjectDetection | null = null;
+  private model: cocoSsdTypes.ObjectDetection | null = null;
   private loadedModelBase: DetectorSettings['modelBase'] | null = null;
   private status: DetectorEngineStatus = 'initializing';
   private initPromise: Promise<DetectorEngineStatus> | null = null;
@@ -60,22 +64,50 @@ export class VideoDetectorService {
     this.bgGray = null;
   }
 
+  public dispose(): void {
+    if (this.model) {
+      try {
+        this.model.dispose();
+      } catch {
+        // Ignore backend disposal errors during teardown
+      }
+      this.model = null;
+    }
+    this.loadedModelBase = null;
+    this.initPromise = null;
+    this.bgGray = null;
+  }
+
   public async init(
     modelBase: DetectorSettings['modelBase'] = 'lite_mobilenet_v2'
   ): Promise<DetectorEngineStatus> {
     if (this.model && this.loadedModelBase === modelBase) {
       return 'coco_ssd_ready';
     }
-    if (this.initPromise && this.loadedModelBase === modelBase) {
+    if (this.initPromise && this.loadedModelBase === modelBase && this.status === 'initializing') {
       return this.initPromise;
+    }
+
+    // Dispose previous model weights before switching backbones to prevent WebGL VRAM leaks
+    if (this.model && this.loadedModelBase !== modelBase) {
+      try {
+        this.model.dispose();
+      } catch {
+        // Ignore disposal errors
+      }
+      this.model = null;
     }
 
     this.loadedModelBase = modelBase;
     this.status = 'initializing';
-    this.model = null;
 
     this.initPromise = (async () => {
+      let timeoutId: number | undefined;
       try {
+        const [tf, cocoSsd] = await Promise.all([
+          import('@tensorflow/tfjs'),
+          import('@tensorflow-models/coco-ssd'),
+        ]);
         try {
           await tf.setBackend('webgl');
         } catch {
@@ -84,15 +116,19 @@ export class VideoDetectorService {
         await tf.ready();
 
         const loadModel = cocoSsd.load({ base: modelBase });
-        const timeout = new Promise<never>((_, reject) =>
-          window.setTimeout(() => reject(new Error('Model load timeout')), 9000)
-        );
+        const timeout = new Promise<never>((_, reject) => {
+          timeoutId = window.setTimeout(() => reject(new Error('Model load timeout')), 20000);
+        });
         this.model = await Promise.race([loadModel, timeout]);
         this.status = 'coco_ssd_ready';
         return this.status;
       } catch {
+        // Allow retry on subsequent init() calls instead of locking fallback permanently
+        this.initPromise = null;
         this.status = 'motion_fallback';
         return this.status;
+      } finally {
+        if (timeoutId !== undefined) window.clearTimeout(timeoutId);
       }
     })();
 
@@ -137,7 +173,8 @@ export class VideoDetectorService {
           const w = Math.min(100 - x, (pw / targetW) * 100);
           const h = Math.min(100 - y, (ph / targetH) * 100);
 
-          if (w < 1.8 || h < 1.6) continue;
+          // Keep smaller distant aircraft/birds instead of discarding <1.8% boxes
+          if (w < 0.9 || h < 0.8) continue;
           raw.push({
             label: p.class,
             objectClass,

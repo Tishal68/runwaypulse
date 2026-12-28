@@ -10,7 +10,7 @@ import {
   mergeNearbyMotionBoxes,
   parseSvgPolygonToPercent,
   pointInPolygon,
-} from './cvTracker';
+} from '../src/utils/cvTracker';
 
 const ROI = parseSvgPolygonToPercent('0,400 925,388 942,410 802,482 0,470', 1000, 562.5);
 
@@ -48,7 +48,7 @@ test('applyNMS eliminates duplicate overlapping airplane boxes (prevents fake du
   assert.equal(kept[0].confidence, 0.91);
 });
 
-test('mergeNearbyMotionBoxes merges split fuselage and wing blobs into one aircraft', () => {
+test('mergeNearbyMotionBoxes merges split motion blobs while staying honestly typed as motion', () => {
   const blobs = [
     {
       label: 'motion',
@@ -65,7 +65,8 @@ test('mergeNearbyMotionBoxes merges split fuselage and wing blobs into one aircr
   ];
   const merged = mergeNearbyMotionBoxes(blobs, 3.5);
   assert.equal(merged.length, 1);
-  assert.equal(merged[0].objectClass, 'aircraft');
+  assert.equal(merged[0].objectClass, 'motion');
+  assert.equal(merged[0].label, 'motion');
 });
 
 test('pointInPolygon accurately tests normalized runway ROI points', () => {
@@ -208,7 +209,7 @@ test('debounced INCURSION fires ONLY after confirmFrames consecutive conflict fr
   assert.ok(r3.events.some((e) => e.severity === 'critical'));
 });
 
-test('detectMotionBlobsFromFrames detects a large moving aircraft blob', () => {
+test('detectMotionBlobsFromFrames detects a large moving blob as honest motion class', () => {
   const w = 160;
   const h = 90;
   const bg = new Float32Array(w * h).fill(100);
@@ -222,7 +223,175 @@ test('detectMotionBlobsFromFrames detects a large moving aircraft blob', () => {
 
   const detections = detectMotionBlobsFromFrames(cur, bg, w, h, 24, 5);
   assert.ok(detections.length >= 1);
-  assert.equal(detections[0].objectClass, 'aircraft');
+  assert.equal(detections[0].objectClass, 'motion');
+});
+
+test('bidirectional angled tripwire detects right-to-left landing crossings', () => {
+  let state = createEmptyTrackerState();
+  const angledWire = { x1: 54, y1: 55, x2: 50, y2: 90 };
+  let crossed = false;
+  for (let f = 0; f < 10; f++) {
+    const res = matchDetectionsToTracks(
+      state,
+      [{ label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 78 - f * 6, y: 62, w: 12, h: 10 } }],
+      0.5,
+      'RWY 27L',
+      ROI,
+      52,
+      `12:00:0${f}`,
+      271,
+      { nmsIouThreshold: 0.42, incursionConfirmFrames: 3 },
+      angledWire
+    );
+    state = res.tracker;
+    if (state.tracks[0]?.tripwireCrossed) crossed = true;
+  }
+  assert.equal(crossed, true);
+});
+
+test('left-to-right constant-speed landing rollout is NOT misclassified as Takeoff', () => {
+  let state = createEmptyTrackerState();
+  let lastRes;
+  for (let f = 0; f < 6; f++) {
+    lastRes = matchDetectionsToTracks(
+      state,
+      [{ label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 20 + f * 5, y: 65, w: 14, h: 10 } }],
+      0.5,
+      'RWY 09R',
+      ROI,
+      52.5,
+      `12:00:0${f}`,
+      91
+    );
+    state = lastRes.tracker;
+  }
+  assert.equal(state.tracks[0]?.phase, 'Rollout');
+  assert.equal(lastRes?.activeTracks[0]?.operation, 'Landing');
+});
+
+test('stationary foreground object persists instead of vanishing into background model', () => {
+  const w = 160;
+  const h = 90;
+  const bg = new Float32Array(w * h).fill(100);
+  const cur = new Uint8Array(w * h).fill(100);
+  for (let y = 40; y < 60; y++) {
+    for (let x = 50; x < 90; x++) cur[y * w + x] = 200;
+  }
+  let detections: ReturnType<typeof detectMotionBlobsFromFrames> = [];
+  for (let f = 0; f < 60; f++) {
+    detections = detectMotionBlobsFromFrames(cur, bg, w, h, 28, 5);
+  }
+  assert.ok(detections.length >= 1, 'Stationary object must remain detected after 60 frames');
+});
+
+test('ROT does NOT inflate during missed/occluded frames', () => {
+  let state = matchDetectionsToTracks(
+    createEmptyTrackerState(),
+    [{ label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 40, y: 65, w: 12, h: 10 } }],
+    0.5,
+    'RWY 27L',
+    ROI,
+    52.5,
+    '12:00:00',
+    271
+  ).tracker;
+  const rotBefore = state.tracks[0].rotSec;
+  for (let m = 0; m < 4; m++) {
+    state = matchDetectionsToTracks(state, [], 1.0, 'RWY 27L', ROI, 52.5, `12:00:0${m + 1}`, 271).tracker;
+  }
+  assert.equal(state.tracks[0].rotSec, rotBefore);
+});
+
+test('vehicle, motion, and person ID counters remain isolated', () => {
+  const res = matchDetectionsToTracks(
+    createEmptyTrackerState(),
+    [
+      { label: 'truck', objectClass: 'vehicle', confidence: 0.85, box: { x: 20, y: 65, w: 8, h: 6 } },
+      { label: 'motion', objectClass: 'motion', confidence: 0.6, box: { x: 50, y: 65, w: 6, h: 5 } },
+      { label: 'person', objectClass: 'person', confidence: 0.85, box: { x: 65, y: 65, w: 3, h: 5 } },
+      { label: 'car', objectClass: 'vehicle', confidence: 0.85, box: { x: 80, y: 65, w: 8, h: 6 } },
+    ],
+    0.5,
+    'RWY 27L',
+    ROI,
+    52.5,
+    '12:00:00',
+    271
+  );
+  const ids = res.tracker.tracks.map((t) => t.id).sort();
+  assert.deepEqual(ids, ['GV-01', 'GV-02', 'MO-01', 'PR-01']);
+});
+
+test('person inside ROI triggers Unauthorized personnel INCURSION, not vehicle', () => {
+  let state = createEmptyTrackerState();
+  let lastRes;
+  for (let f = 0; f < 4; f++) {
+    lastRes = matchDetectionsToTracks(
+      state,
+      [{ label: 'person', objectClass: 'person', confidence: 0.85, box: { x: 45, y: 72, w: 3, h: 8 } }],
+      0.35,
+      'RWY 27L',
+      ROI,
+      52.5,
+      `12:00:0${f}`,
+      271
+    );
+    state = lastRes.tracker;
+  }
+  assert.equal(lastRes?.risk.level, 'INCURSION');
+  assert.ok(lastRes?.risk.reason.includes('Unauthorized personnel'));
+});
+
+test('velocity-predicted matching avoids swapping IDs on crossing aircraft', () => {
+  let state = createEmptyTrackerState();
+  // Frame 1: AC-01 at left moving right, AC-02 at right moving left
+  state = matchDetectionsToTracks(
+    state,
+    [
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 24, y: 65, w: 10, h: 8 } },
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 54, y: 65, w: 10, h: 8 } },
+    ],
+    0.5,
+    'RWY 27L',
+    ROI,
+    52.5,
+    '12:00:00',
+    271
+  ).tracker;
+  // Frame 2: Establish strong opposing velocities
+  state = matchDetectionsToTracks(
+    state,
+    [
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 32, y: 65, w: 10, h: 8 } },
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 46, y: 65, w: 10, h: 8 } },
+    ],
+    0.5,
+    'RWY 27L',
+    ROI,
+    52.5,
+    '12:00:01',
+    271
+  ).tracker;
+  // Frame 3: Cross past each other — AC-01 should follow rightward trajectory (x=42), AC-02 leftward (x=36)
+  state = matchDetectionsToTracks(
+    state,
+    [
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 42, y: 65, w: 10, h: 8 } },
+      { label: 'airplane', objectClass: 'aircraft', confidence: 0.9, box: { x: 36, y: 65, w: 10, h: 8 } },
+    ],
+    0.5,
+    'RWY 27L',
+    ROI,
+    52.5,
+    '12:00:02',
+    271
+  ).tracker;
+  const ac1 = state.tracks.find((t) => t.id === 'AC-01')!;
+  const ac2 = state.tracks.find((t) => t.id === 'AC-02')!;
+  assert.ok(
+    ac1.lastDetCx > ac2.lastDetCx,
+    `Expected AC-01 (${ac1.lastDetCx}) to follow rightward crossing past AC-02 (${ac2.lastDetCx})`
+  );
 });
 
 test('flightsToCsv generates escaped header and rows', () => {

@@ -11,8 +11,8 @@ import {
   stepSimulation,
   transitionAlertStatus,
   validateBackendUrl,
-} from './simulation';
-import type { FlightRecord, TurnaroundAircraft } from '../types/aviation';
+} from '../src/utils/simulation';
+import type { FlightRecord, TurnaroundAircraft } from '../src/types/aviation';
 
 test('formatUtcTime formats UTC hours, minutes, and seconds with padding', () => {
   const d = new Date('2026-12-26T04:05:09Z');
@@ -39,10 +39,11 @@ test('computePerspectiveScale grows monotonically from horizon to threshold', ()
   assert.ok(mid < nearThreshold);
 });
 
-test('transitionAlertStatus cycles Open -> Dispatched -> Cleared -> Open', () => {
-  assert.equal(transitionAlertStatus('Open'), 'Dispatched');
-  assert.equal(transitionAlertStatus('Dispatched'), 'Cleared');
-  assert.equal(transitionAlertStatus('Cleared'), 'Open');
+test('transitionAlertStatus cycles Open -> Acknowledged -> Dispatched -> Resolved -> Open', () => {
+  assert.equal(transitionAlertStatus('Open'), 'Acknowledged');
+  assert.equal(transitionAlertStatus('Acknowledged'), 'Dispatched');
+  assert.equal(transitionAlertStatus('Dispatched'), 'Resolved');
+  assert.equal(transitionAlertStatus('Resolved'), 'Open');
 });
 
 test('validateBackendUrl validates and strips trailing slash', () => {

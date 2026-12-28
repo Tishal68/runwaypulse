@@ -9,7 +9,7 @@ import {
   Settings,
   X,
 } from 'lucide-react';
-import type { ViewId } from '../types/aviation';
+import type { ViewId } from '../../types/aviation';
 
 interface SidebarProps {
   activeView: ViewId;
@@ -97,8 +97,21 @@ export function Sidebar({
             type="button"
             onClick={() => handleSelect(item.id)}
             aria-current={isActive ? 'page' : undefined}
-            title={isCollapsed ? item.label : undefined}
-            className={`group flex w-full items-center rounded-md text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+            title={
+              isCollapsed
+                ? showCount
+                  ? `${item.label} (${openAlertsCount} active alerts)`
+                  : item.label
+                : undefined
+            }
+            aria-label={
+              isCollapsed
+                ? showCount
+                  ? `${item.label}, ${openAlertsCount} active alerts`
+                  : item.label
+                : undefined
+            }
+            className={`group relative flex w-full items-center rounded-md text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
               isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2.5'
             } ${
               isActive
@@ -110,6 +123,14 @@ export function Sidebar({
               <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
               {!isCollapsed && <span className="truncate">{item.label}</span>}
             </span>
+            {isCollapsed && showCount && (
+              <span
+                aria-hidden="true"
+                className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#DC2626] px-1 font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
+              >
+                {openAlertsCount > 99 ? '99+' : openAlertsCount}
+              </span>
+            )}
             {!isCollapsed && showCount && (
               <span className="font-mono tabular-nums text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
                 {openAlertsCount}
@@ -146,7 +167,9 @@ export function Sidebar({
         {!collapsed && (
           <div className="border-t border-[#E2E8F0] px-4 py-3 text-[11px] text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
             <div className="font-medium text-[#0F172A] dark:text-[#E2E8F0]">Tower Console</div>
-            <div className="mt-0.5 font-mono tabular-nums">YOLO11m · Airside CV</div>
+            <div className="mt-0.5 leading-snug text-[10px]">
+              Situational-awareness prototype · Not certified for primary ATC separation
+            </div>
           </div>
         )}
       </aside>

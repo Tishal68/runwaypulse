@@ -1,11 +1,14 @@
 import { Menu, Moon, Sun } from 'lucide-react';
-import type { ConnectionState, RunwayId } from '../types/aviation';
+import type { MonitoringState, OperatingMode, RunwayId } from '../types/aviation';
 
 interface TopBarProps {
   activeRunway: RunwayId;
   onSelectRunway: (rwy: RunwayId) => void;
   utcClock: string;
-  connectionState: ConnectionState;
+  monitoringState: MonitoringState;
+  operatingMode: OperatingMode;
+  reconnectAttempt: number;
+  lastTelemetryAgeSec: number | null;
   latencyMs: number;
   fps: number;
   darkMode: boolean;
@@ -14,33 +17,57 @@ interface TopBarProps {
   onOpenSettings: () => void;
 }
 
-const CONNECTION_META: Record<
-  ConnectionState,
+const MONITORING_META: Record<
+  MonitoringState,
   { label: string; dotClass: string; pillClass: string }
 > = {
-  simulation_live: {
-    label: 'VIDEO CV LIVE',
+  MODEL_LOADING: {
+    label: 'MODEL LOADING',
+    dotClass: 'bg-[#2563EB] dark:bg-[#60A5FA] animate-pulse',
+    pillClass:
+      'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE] dark:bg-[#1E293B] dark:text-[#93C5FD] dark:border-[#334155]',
+  },
+  BUFFERING: {
+    label: 'BUFFERING',
+    dotClass: 'bg-[#D97706] dark:bg-[#FBBF24] animate-pulse',
+    pillClass:
+      'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A] dark:bg-[#78350F]/30 dark:text-[#FCD34D] dark:border-[#92400E]',
+  },
+  LOCAL_CV_LIVE: {
+    label: 'LOCAL CV LIVE',
     dotClass: 'bg-[#2563EB] dark:bg-[#60A5FA]',
     pillClass:
       'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE] dark:bg-[#1E293B] dark:text-[#93C5FD] dark:border-[#334155]',
   },
-  connected: {
-    label: 'FASTAPI CONNECTED',
+  BACKEND_LIVE: {
+    label: 'BACKEND LIVE',
     dotClass: 'bg-[#059669] dark:bg-[#34D399]',
     pillClass:
       'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7] dark:border-[#065F46]',
   },
-  connecting: {
-    label: 'CONNECTING',
+  STALE: {
+    label: 'STALE',
     dotClass: 'bg-[#D97706] dark:bg-[#FBBF24]',
     pillClass:
-      'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A] dark:bg-[#78350F]/30 dark:text-[#FCD34D] dark:border-[#92400E]',
+      'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A] dark:bg-[#78350F]/35 dark:text-[#FCD34D] dark:border-[#92400E]',
   },
-  offline: {
-    label: 'BACKEND OFFLINE',
+  PAUSED: {
+    label: 'PAUSED',
+    dotClass: 'bg-[#64748B] dark:bg-[#94A3B8]',
+    pillClass:
+      'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1] dark:bg-[#1E293B] dark:text-[#CBD5E1] dark:border-[#334155]',
+  },
+  OFFLINE: {
+    label: 'OFFLINE',
     dotClass: 'bg-[#DC2626] dark:bg-[#F87171]',
     pillClass:
       'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA] dark:bg-[#7F1D1D]/30 dark:text-[#FCA5A5] dark:border-[#991B1B]',
+  },
+  NO_FEED: {
+    label: 'NO FEED',
+    dotClass: 'bg-[#94A3B8] dark:bg-[#64748B]',
+    pillClass:
+      'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] dark:bg-[#0F172A] dark:text-[#94A3B8] dark:border-[#334155]',
   },
 };
 
@@ -48,7 +75,10 @@ export function TopBar({
   activeRunway,
   onSelectRunway,
   utcClock,
-  connectionState,
+  monitoringState,
+  operatingMode,
+  reconnectAttempt,
+  lastTelemetryAgeSec,
   latencyMs,
   fps,
   darkMode,
@@ -56,11 +86,11 @@ export function TopBar({
   onOpenMobileMenu,
   onOpenSettings,
 }: TopBarProps) {
-  const status = CONNECTION_META[connectionState];
+  const status = MONITORING_META[monitoringState];
 
   return (
     <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#FFFFFF] px-4 lg:px-6 dark:border-[#1E293B] dark:bg-[#0F172A]">
-      {/* Left zone: Mobile toggle + Active Runway selector */}
+      {/* Left zone: Mobile toggle + Active Runway selector + real monitoring state */}
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -99,12 +129,22 @@ export function TopBar({
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Configure backend connection"
+          title="Configure video source or backend connection"
           className={`hidden sm:inline-flex items-center gap-2 rounded-full border px-2.5 py-1 font-mono text-[11px] font-medium tracking-wide whitespace-nowrap shrink-0 transition-opacity hover:opacity-90 cursor-pointer ${status.pillClass}`}
         >
           <span className={`h-1.5 w-1.5 rounded-full ${status.dotClass}`} aria-hidden="true" />
           {status.label}
         </button>
+
+        {operatingMode === 'backend' && (
+          <span className="hidden xl:inline font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums whitespace-nowrap">
+            {monitoringState === 'OFFLINE' && reconnectAttempt > 0
+              ? `Retry #${reconnectAttempt}`
+              : lastTelemetryAgeSec !== null
+              ? `Last telemetry ${lastTelemetryAgeSec}s ago`
+              : 'Awaiting telemetry'}
+          </span>
+        )}
       </div>
 
       {/* Right zone: Live UTC clock, latency, FPS, Light/Dark toggle */}

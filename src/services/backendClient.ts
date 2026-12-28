@@ -3,19 +3,32 @@ import type {
   FlightRecord,
   HazardAlert,
 } from '../types/aviation';
-import { validateBackendUrl } from '../utils/simulation';
+import {
+  validateBackendUrl,
+  validateFlightRecord,
+  validateHazardAlert,
+} from '../utils/validators';
 
 export function buildStreamUrl(baseUrl: string): string {
-  const { normalized } = validateBackendUrl(baseUrl);
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid || !normalized) return '';
   return `${normalized}/api/stream`;
 }
 
 export function buildWsTelemetryUrl(baseUrl: string): string {
-  const { normalized } = validateBackendUrl(baseUrl);
-  if (!normalized) return '';
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid || !normalized) return '';
   const wsProto = normalized.startsWith('https://') ? 'wss://' : 'ws://';
   const rest = normalized.replace(/^https?:\/\//, '');
   return `${wsProto}${rest}/ws/telemetry`;
+}
+
+/**
+ * Exponential backoff delay for WebSocket reconnection: 1s -> 2s -> 4s -> 8s -> 16s -> 30s max.
+ */
+export function calculateBackoffMs(attempt: number): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  return Math.min(30000, 1000 * Math.pow(2, safeAttempt));
 }
 
 async function fetchWithTimeout(url: string, timeoutMs = 3500): Promise<Response> {
@@ -68,7 +81,7 @@ export async function testBackendConnection(rawUrl: string): Promise<ConnectionT
   } catch {
     return {
       ok: false,
-      message: `Unable to reach ${base}. Ensure FastAPI + YOLO11m is running with CORS enabled, or continue in Simulated Demo mode.`,
+      message: `Unable to reach ${base}. Ensure FastAPI + YOLO11m is running with CORS enabled, or continue in Local Video CV mode.`,
       endpoints: { health: false, flights: false, alerts: false },
     };
   }
@@ -80,8 +93,11 @@ export async function fetchBackendFlights(baseUrl: string): Promise<FlightRecord
   try {
     const res = await fetchWithTimeout(`${normalized}/api/flights`, 4000);
     if (!res.ok) return null;
-    const data = await res.json();
-    return Array.isArray(data) ? data : null;
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) return null;
+    return data
+      .map(validateFlightRecord)
+      .filter((item): item is FlightRecord => item !== null);
   } catch {
     return null;
   }
@@ -93,8 +109,11 @@ export async function fetchBackendAlerts(baseUrl: string): Promise<HazardAlert[]
   try {
     const res = await fetchWithTimeout(`${normalized}/api/alerts`, 4000);
     if (!res.ok) return null;
-    const data = await res.json();
-    return Array.isArray(data) ? data : null;
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) return null;
+    return data
+      .map(validateHazardAlert)
+      .filter((item): item is HazardAlert => item !== null);
   } catch {
     return null;
   }

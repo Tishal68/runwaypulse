@@ -1,5 +1,4 @@
-import * as tf from '@tensorflow/tfjs';
-import * as cocoSsd from '@tensorflow-models/coco-ssd';
+import type * as cocoSsdTypes from '@tensorflow-models/coco-ssd';
 import type { DetectorSettings, ObjectClass } from '../types/aviation';
 import {
   applyNMS,
@@ -29,8 +28,13 @@ export interface DetectionFrameResult {
   engine: DetectorEngineStatus;
 }
 
+/**
+ * Browser CV detector service.
+ * TensorFlow.js and COCO-SSD are dynamically imported ONLY when init() is called
+ * (i.e. when a user actually loads a local video), keeping initial page load lean.
+ */
 export class VideoDetectorService {
-  private model: cocoSsd.ObjectDetection | null = null;
+  private model: cocoSsdTypes.ObjectDetection | null = null;
   private loadedModelBase: DetectorSettings['modelBase'] | null = null;
   private status: DetectorEngineStatus = 'initializing';
   private initPromise: Promise<DetectorEngineStatus> | null = null;
@@ -76,6 +80,10 @@ export class VideoDetectorService {
 
     this.initPromise = (async () => {
       try {
+        const [tf, cocoSsd] = await Promise.all([
+          import('@tensorflow/tfjs'),
+          import('@tensorflow-models/coco-ssd'),
+        ]);
         try {
           await tf.setBackend('webgl');
         } catch {

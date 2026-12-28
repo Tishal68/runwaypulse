@@ -875,7 +875,8 @@ export function detectMotionBlobsFromFrames(
 }
 
 /**
- * Serializes FlightRecord rows into downloadable RFC-4180 CSV text.
+ * Serializes FlightRecord rows into downloadable RFC-4180 CSV text
+ * with CWE-1236 spreadsheet formula neutralization.
  */
 export function flightsToCsv(flights: FlightRecord[]): string {
   const header = [
@@ -891,11 +892,16 @@ export function flightsToCsv(flights: FlightRecord[]): string {
     'Exit Taxiway',
     'Confidence',
     'Status',
+    'Source',
+    'Calibrated',
   ];
 
   const esc = (v: string | number) => {
-    const s = String(v ?? '');
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    const raw = String(v ?? '');
+    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return /[",\n\r]/.test(neutralized)
+      ? `"${neutralized.replace(/"/g, '""')}"`
+      : neutralized;
   };
 
   const rows = flights.map((f) =>
@@ -912,6 +918,8 @@ export function flightsToCsv(flights: FlightRecord[]): string {
       f.exitTaxiway,
       `${Math.round(f.confidence * 100)}%`,
       f.status,
+      f.source ?? 'demo',
+      f.calibrated === false ? 'NO (EST.)' : 'YES',
     ]
       .map(esc)
       .join(',')

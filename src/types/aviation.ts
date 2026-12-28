@@ -4,6 +4,18 @@ export type RunwayId = 'RWY 27L' | 'RWY 09R';
 
 export type OperatingMode = 'simulation' | 'backend';
 
+export type DataSource = 'demo' | 'local_cv' | 'backend';
+
+export type MonitoringState =
+  | 'MODEL_LOADING'
+  | 'BUFFERING'
+  | 'LOCAL_CV_LIVE'
+  | 'BACKEND_LIVE'
+  | 'STALE'
+  | 'PAUSED'
+  | 'OFFLINE'
+  | 'NO_FEED';
+
 export type ConnectionState =
   | 'simulation_live'
   | 'connected'
@@ -64,6 +76,28 @@ export interface RunwayCalibration {
   tdzBottom: CalibrationPoint;
 }
 
+export interface VideoSourceMeta {
+  name: string;
+  width: number;
+  height: number;
+  durationSec: number;
+}
+
+export interface RunwayState {
+  runway: RunwayId;
+  tracks: ActiveTrack[];
+  events: LiveEvent[];
+  eventsTruncated: boolean;
+  riskAssessment: RiskAssessment;
+  lastRotSec: number;
+  latencyMs: number;
+  fps: number;
+  lastUpdatedMs: number | null;
+  videoSource: VideoSourceMeta | null;
+  videoPaused: boolean;
+  videoBuffering: boolean;
+}
+
 export interface ActiveTrack {
   id: string; // e.g., AC-04, GV-02
   callsign: string; // e.g., UAL412
@@ -101,6 +135,8 @@ export interface ActiveTrack {
   isAirborne?: boolean;
   /** Severity state assigned by risk assessment engine */
   riskLevel?: RiskLevel;
+  /** False when velocity/speed is an uncalibrated pixel-space estimate */
+  calibrated?: boolean;
 }
 
 export type TouchdownQuality = 'Smooth' | 'Firm' | 'Long' | 'N/A';
@@ -138,6 +174,10 @@ export interface FlightRecord {
   snapshotDataUrl?: string;
   bboxSnapshot: { x: number; y: number; w: number; h: number };
   timeline: TimelineEvent[];
+  /** Provenance of this movement record */
+  source?: DataSource;
+  /** Whether speed/TDZ values come from calibrated homography/radar */
+  calibrated?: boolean;
 }
 
 export type TickerSeverity = 'info' | 'success' | 'warning' | 'critical';
@@ -153,9 +193,15 @@ export interface LiveEvent {
 
 export type AlertSeverity = 'Low' | 'Medium' | 'Critical';
 
-export type AlertStatus = 'Open' | 'Dispatched' | 'Cleared';
+export type AlertStatus = 'Open' | 'Acknowledged' | 'Dispatched' | 'Resolved';
 
 export type AlertCategory = 'FOD' | 'Wildlife' | 'Incursion';
+
+export interface AlertAuditEntry {
+  timestampUtc: string;
+  action: string;
+  note?: string;
+}
 
 export interface HazardAlert {
   id: string;
@@ -173,6 +219,10 @@ export interface HazardAlert {
   imageUrl?: string;
   dispatchedUnit?: string;
   updatedAtUtc: string;
+  source?: DataSource;
+  auditTrail?: AlertAuditEntry[];
+  dedupeKey?: string;
+  lastTriggeredMs?: number;
 }
 
 export type TurnaroundMilestoneKey =
@@ -202,6 +252,7 @@ export interface TurnaroundAircraft {
   currentStepIndex: number; // 0..5
   milestones: TurnaroundMilestone[];
   groundHandler: string;
+  source?: DataSource;
 }
 
 export interface OverlayConfig {
@@ -238,6 +289,7 @@ export interface BackendTelemetryPayload {
   movementsToday?: number;
   lastRotSec?: number;
   event?: LiveEvent;
+  risk?: RiskAssessment;
 }
 
 export interface ConnectionTestResult {

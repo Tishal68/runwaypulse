@@ -22,13 +22,16 @@ import type {
   OverlayConfig,
   RiskAssessment,
   RunwayId,
+  VideoSourceMeta,
 } from '../types/aviation';
 import { DEFAULT_DETECTOR_SETTINGS } from '../utils/cvTracker';
+import { MAX_EVENTS_BUFFER } from '../utils/runwayStore';
 
 interface LiveMonitorViewProps {
   runway: RunwayId;
   tracks: ActiveTrack[];
   events: LiveEvent[];
+  eventsTruncated: boolean;
   overlays: OverlayConfig;
   onToggleOverlay: (key: keyof OverlayConfig) => void;
   movementsToday: number;
@@ -45,6 +48,7 @@ interface LiveMonitorViewProps {
   onSwitchToSimulation: () => void;
   onOpenAlerts: () => void;
   onDetectionUpdate: (payload: {
+    runway: RunwayId;
     tracks: ActiveTrack[];
     inferenceMs: number;
     fps: number;
@@ -52,6 +56,13 @@ interface LiveMonitorViewProps {
     completions: FlightRecord[];
     engine: DetectorEngineStatus;
     risk: RiskAssessment;
+    heartbeatMs?: number;
+  }) => void;
+  onVideoStatusChange: (payload: {
+    runway: RunwayId;
+    videoSource: VideoSourceMeta | null;
+    videoPaused: boolean;
+    videoBuffering: boolean;
   }) => void;
   onSnapshotCaptured: (record: FlightRecord) => void;
   onAutoIncursionAlert: (alert: HazardAlert) => void;
@@ -80,6 +91,7 @@ export function LiveMonitorView({
   runway,
   tracks,
   events,
+  eventsTruncated,
   overlays,
   onToggleOverlay,
   movementsToday,
@@ -96,6 +108,7 @@ export function LiveMonitorView({
   onSwitchToSimulation,
   onOpenAlerts,
   onDetectionUpdate,
+  onVideoStatusChange,
   onSnapshotCaptured,
   onAutoIncursionAlert,
 }: LiveMonitorViewProps) {
@@ -113,7 +126,9 @@ export function LiveMonitorView({
         : 'COCO-SSD Fast'
       : engineStatus === 'motion_fallback'
       ? 'Motion CV'
-      : 'Loading model';
+      : latencyMs > 0
+      ? 'Loading model'
+      : 'Standby (lazy-load)';
 
   const hudToggles: Array<{
     key: keyof OverlayConfig;
@@ -414,6 +429,7 @@ export function LiveMonitorView({
             detectorSettings={detectorSettings}
             onSwitchToSimulation={onSwitchToSimulation}
             onDetectionUpdate={onDetectionUpdate}
+            onVideoStatusChange={onVideoStatusChange}
             onSnapshotCaptured={onSnapshotCaptured}
             onAutoIncursionAlert={onAutoIncursionAlert}
           />
@@ -428,7 +444,11 @@ export function LiveMonitorView({
                 {activeAircraftCount}
               </div>
               <div className="mt-0.5 font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA] tabular-nums whitespace-nowrap">
-                {activeRotTrack ? `${activeRotTrack.id} in ROI` : 'Scanning feed'}
+                {activeRotTrack
+                  ? `${activeRotTrack.id} in ROI`
+                  : latencyMs > 0 || tracks.length > 0
+                  ? 'Scanning feed'
+                  : 'Awaiting feed'}
               </div>
             </div>
 
@@ -589,9 +609,15 @@ export function LiveMonitorView({
                 Live Event Ticker
               </h2>
               <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                {events.length} events
+                {events.length}{eventsTruncated ? `/${MAX_EVENTS_BUFFER}` : ''} events
               </span>
             </div>
+
+            {eventsTruncated && (
+              <div className="border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-1.5 text-[11px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
+                Showing newest {MAX_EVENTS_BUFFER} events (in-memory buffer cap reached).
+              </div>
+            )}
 
             <div className="console-scroll flex-1 max-h-[340px] overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
               {events.map((evt) => {

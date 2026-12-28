@@ -10,10 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { RUNWAY_GEOMETRIES } from '../data/seedData';
-import {
-  type DetectorEngineStatus,
-  VideoDetectorService,
-} from '../services/videoDetector';
+import { buildStreamUrl } from '../services/backendClient';
+import type { DetectorEngineStatus, VideoDetectorService } from '../services/videoDetector';
 import type {
   ActiveTrack,
   CalibrationPoint,
@@ -27,6 +25,7 @@ import type {
   RiskAssessment,
   RunwayCalibration,
   RunwayId,
+  VideoSourceMeta,
   VideoTimelineMarker,
 } from '../types/aviation';
 import {
@@ -36,6 +35,7 @@ import {
   type TrackerState,
 } from '../utils/cvTracker';
 import { formatUtcTime } from '../utils/simulation';
+import { safeParseJson, validateRunwayCalibration } from '../utils/validators';
 
 interface RunwayViewportProps {
   runway: RunwayId;
@@ -47,6 +47,7 @@ interface RunwayViewportProps {
   detectorSettings: DetectorSettings;
   onSwitchToSimulation: () => void;
   onDetectionUpdate: (payload: {
+    runway: RunwayId;
     tracks: ActiveTrack[];
     inferenceMs: number;
     fps: number;
@@ -54,6 +55,13 @@ interface RunwayViewportProps {
     completions: FlightRecord[];
     engine: DetectorEngineStatus;
     risk: RiskAssessment;
+    heartbeatMs?: number;
+  }) => void;
+  onVideoStatusChange: (payload: {
+    runway: RunwayId;
+    videoSource: VideoSourceMeta | null;
+    videoPaused: boolean;
+    videoBuffering: boolean;
   }) => void;
   onSnapshotCaptured: (record: FlightRecord) => void;
   onAutoIncursionAlert: (alert: HazardAlert) => void;
@@ -81,12 +89,8 @@ function parseDefaultCalibration(runway: RunwayId): RunwayCalibration {
 function loadCalibration(runway: RunwayId): RunwayCalibration {
   try {
     const raw = localStorage.getItem(`runwaypulse.cal.${runway}`);
-    if (raw) {
-      const parsed = JSON.parse(raw) as RunwayCalibration;
-      if (Array.isArray(parsed.roiPoints) && parsed.roiPoints.length >= 3 && parsed.tdzTop && parsed.tdzBottom) {
-        return parsed;
-      }
-    }
+    const validated = validateRunwayCalibration(safeParseJson(raw));
+    if (validated) return validated;
   } catch {
     // Fallback to default geometry
   }
@@ -111,6 +115,7 @@ export function RunwayViewport({
   detectorSettings,
   onSwitchToSimulation,
   onDetectionUpdate,
+  onVideoStatusChange,
   onSnapshotCaptured,
   onAutoIncursionAlert,
 }: RunwayViewportProps) {
@@ -132,6 +137,7 @@ export function RunwayViewport({
   const [localVideoName, setLocalVideoName] = useState<string>('');
   const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [videoBuffering, setVideoBuffering] = useState(false);
   const [mjpegError, setMjpegError] = useState(false);
 
   const [isPlaying, setIsPlaying] = useState(true);
@@ -153,9 +159,14 @@ export function RunwayViewport({
   const lastVideoTimeRef = useRef<number>(0);
   const lastAutoCaptureAtRef = useRef<number>(0);
   const fpsWindowRef = useRef<number[]>([]);
+  const runTokenRef = useRef<number>(0);
+  const activeRunwayRef = useRef<RunwayId>(runway);
+  activeRunwayRef.current = runway;
 
   const onDetectionUpdateRef = useRef(onDetectionUpdate);
   onDetectionUpdateRef.current = onDetectionUpdate;
+  const onVideoStatusRef = useRef(onVideoStatusChange);
+  onVideoStatusRef.current = onVideoStatusChange;
   const settingsRef = useRef(detectorSettings);
   settingsRef.current = detectorSettings;
   const onSnapshotRef = useRef(onSnapshotCaptured);
@@ -199,9 +210,8 @@ export function RunwayViewport({
   );
 
   const activeVideoSrc = localVideoUrl;
-  const showMjpeg = operatingMode === 'backend' && !localVideoUrl && !mjpegError;
-  const cleanUrl = backendUrl.replace(/\/+$/, '');
-  const streamUrl = `${cleanUrl}/api/stream`;
+  const streamUrl = useMemo(() => buildStreamUrl(backendUrl), [backendUrl]);
+  const showMjpeg = operatingMode === 'backend' && !localVideoUrl && !mjpegError && Boolean(streamUrl);
 
   // Revoke object URL on unmount to prevent memory leaks
   useEffect(() => {
@@ -210,19 +220,45 @@ export function RunwayViewport({
     };
   }, [localVideoUrl]);
 
-  // Initialize / hot-switch TF.js COCO-SSD model when modelBase changes
+  // Report live video playback/buffering status to TopBar state machine
   useEffect(() => {
-    if (!detectorRef.current) {
-      detectorRef.current = new VideoDetectorService();
-    }
-    let active = true;
-    detectorRef.current.init(detectorSettings.modelBase).then((status) => {
-      if (active) setEngineStatus(status);
+    onVideoStatusRef.current({
+      runway,
+      videoSource: activeVideoSrc
+        ? {
+            name: localVideoName || 'Local video',
+            width: videoSize?.w ?? 0,
+            height: videoSize?.h ?? 0,
+            durationSec: duration,
+          }
+        : null,
+      videoPaused: Boolean(activeVideoSrc) && !isPlaying,
+      videoBuffering: Boolean(activeVideoSrc) && videoBuffering,
     });
+  }, [runway, activeVideoSrc, localVideoName, videoSize, duration, isPlaying, videoBuffering]);
+
+  // LAZY-LOAD TensorFlow.js & COCO-SSD only once a local video source is loaded
+  useEffect(() => {
+    if (!activeVideoSrc) return;
+    let active = true;
+    setEngineStatus('initializing');
+
+    (async () => {
+      if (!detectorRef.current) {
+        const mod = await import('../services/videoDetector');
+        if (!active) return;
+        detectorRef.current = new mod.VideoDetectorService();
+      }
+      const status = await detectorRef.current.init(detectorSettings.modelBase);
+      if (active) setEngineStatus(status);
+    })().catch(() => {
+      if (active) setEngineStatus('motion_fallback');
+    });
+
     return () => {
       active = false;
     };
-  }, [detectorSettings.modelBase]);
+  }, [activeVideoSrc, detectorSettings.modelBase]);
 
   const captureVideoFrameDataUrl = useCallback((): string | undefined => {
     const video = videoRef.current;
@@ -238,41 +274,27 @@ export function RunwayViewport({
     return canvas.toDataURL('image/jpeg', 0.82);
   }, []);
 
-  const resetTracker = useCallback(() => {
+  const resetTrackerOnly = useCallback(() => {
+    runTokenRef.current += 1;
     trackerRef.current = createEmptyTrackerState();
     detectorRef.current?.resetMotionModel();
     lastVideoTimeRef.current = 0;
+    isDetectingRef.current = false;
     setRiskLevel('CLEAR');
-    onDetectionUpdateRef.current({
-      tracks: [],
-      inferenceMs: 0,
-      fps: 0,
-      events: [],
-      completions: [],
-      engine: detectorRef.current?.getStatus() ?? 'initializing',
-      risk: {
-        level: 'CLEAR',
-        reason: 'Scanning runway feed',
-        minSeparationPct: null,
-        surfaceAircraftCount: 0,
-        airborneAircraftCount: 0,
-        vehicleCount: 0,
-        wildlifeCount: 0,
-        conflictTrackIds: [],
-        persistenceFrames: 0,
-      },
-    });
   }, []);
 
+  // Reset tracker & bump runToken on video or runway change (preserves persisted event history in App)
   useEffect(() => {
-    resetTracker();
+    resetTrackerOnly();
     setMarkers([]);
-  }, [activeVideoSrc, runway, resetTracker]);
+  }, [activeVideoSrc, runway, resetTrackerOnly]);
 
   // Continuous REAL frame-by-frame detection & debounced RIMCAS risk analysis
   useEffect(() => {
     if (showMjpeg || !activeVideoSrc) return;
     let stopped = false;
+    const effectRunway = runway;
+    const effectToken = runTokenRef.current;
 
     const tick = async () => {
       if (stopped) return;
@@ -307,13 +329,18 @@ export function RunwayViewport({
           try {
             const curSettings = settingsRef.current;
             const result = await detector.detect(video, curSettings);
-            if (!stopped) {
+            // Guard against stale async inference results after runway/video switch
+            if (
+              !stopped &&
+              effectRunway === activeRunwayRef.current &&
+              effectToken === runTokenRef.current
+            ) {
               setEngineStatus(result.engine);
               const matched = matchDetectionsToTracks(
                 trackerRef.current,
                 result.detections,
                 dtSec,
-                runway,
+                effectRunway,
                 roiPercentPoints,
                 tripwireXPercent,
                 formatUtcTime(new Date()),
@@ -329,7 +356,11 @@ export function RunwayViewport({
               // Record seek-bar timeline markers for notable events
               const newMarkers: VideoTimelineMarker[] = [];
               for (const ev of matched.events) {
-                if (ev.severity === 'critical' || ev.severity === 'warning' || ev.message.includes('crossed')) {
+                if (
+                  ev.severity === 'critical' ||
+                  ev.severity === 'warning' ||
+                  ev.message.includes('crossed')
+                ) {
                   newMarkers.push({
                     id: ev.id,
                     videoTimeSec: curVideoT,
@@ -366,7 +397,7 @@ export function RunwayViewport({
                   trackId: primary?.id ?? 'ROI',
                   callsign: localVideoName || 'AUTO-EVIDENCE',
                   aircraftType: matched.risk.conflictTrackIds.join(' + ') || 'Conflict',
-                  runway,
+                  runway: effectRunway,
                   operation: 'Incursion',
                   touchdownQuality: 'N/A',
                   rotSec: primary?.rotSec ?? 0,
@@ -377,6 +408,8 @@ export function RunwayViewport({
                   confidence: primary?.confidence ?? 0.9,
                   snapshotVariant: 'day',
                   snapshotDataUrl: dataUrl,
+                  source: 'local_cv',
+                  calibrated: false,
                   bboxSnapshot: primary
                     ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
                     : { x: 20, y: 40, w: 60, h: 35 },
@@ -394,15 +427,25 @@ export function RunwayViewport({
                   id: `hz-auto-${Date.now()}`,
                   timestampUtc: nowUtc,
                   category: 'Incursion',
-                  title: `Confirmed runway conflict on ${runway}`,
+                  title: `Confirmed runway conflict on ${effectRunway}`,
                   description: matched.risk.reason,
                   severity: 'Critical',
                   status: 'Open',
-                  sector: `${runway} · Active ROI`,
+                  sector: `${effectRunway} · Active ROI`,
                   coordinates: `Video ${formatVideoTime(curVideoT)}`,
                   confidence: primary?.confidence ?? 0.9,
                   imageUrl: dataUrl,
                   updatedAtUtc: nowUtc,
+                  source: 'local_cv',
+                  dedupeKey: `Incursion:${effectRunway} · Active ROI`,
+                  lastTriggeredMs: Date.now(),
+                  auditTrail: [
+                    {
+                      timestampUtc: nowUtc,
+                      action: 'Alert created',
+                      note: `Auto-captured from local video (${formatVideoTime(curVideoT)})`,
+                    },
+                  ],
                 });
               }
 
@@ -413,14 +456,22 @@ export function RunwayViewport({
                 Math.min(30, fpsWindowRef.current.length / 2).toFixed(1)
               );
 
+              const taggedCompletions = matched.completions.map((c) => ({
+                ...c,
+                source: 'local_cv' as const,
+                calibrated: false,
+              }));
+
               onDetectionUpdateRef.current({
-                tracks: matched.activeTracks,
+                runway: effectRunway,
+                tracks: matched.activeTracks.map((t) => ({ ...t, calibrated: false })),
                 inferenceMs: result.inferenceMs,
                 fps: measuredFps,
                 events: matched.events,
-                completions: matched.completions,
+                completions: taggedCompletions,
                 engine: result.engine,
                 risk: matched.risk,
+                heartbeatMs: Date.now(),
               });
             }
           } finally {
@@ -495,12 +546,13 @@ export function RunwayViewport({
     setLocalVideoName('');
     setVideoSize(null);
     setVideoError(null);
+    setVideoBuffering(false);
     setEditingRoi(false);
     setIsPlaying(true);
     setCurrentTime(0);
     setDuration(0);
     setMarkers([]);
-    resetTracker();
+    resetTrackerOnly();
   };
 
   const togglePlay = () => {
@@ -561,6 +613,8 @@ export function RunwayViewport({
       confidence: primary?.confidence ?? 1,
       snapshotVariant: 'day',
       snapshotDataUrl: dataUrl,
+      source: 'local_cv',
+      calibrated: false,
       bboxSnapshot: primary
         ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
         : { x: 25, y: 35, w: 50, h: 35 },
@@ -647,9 +701,18 @@ export function RunwayViewport({
                     setVideoSize({ w: v.videoWidth, h: v.videoHeight });
                   }
                   setVideoError(null);
+                  setVideoBuffering(false);
                   v.playbackRate = playbackRate;
                 }}
+                onCanPlay={() => setVideoBuffering(false)}
+                onWaiting={() => setVideoBuffering(true)}
+                onStalled={() => setVideoBuffering(true)}
+                onPlaying={() => {
+                  setIsPlaying(true);
+                  setVideoBuffering(false);
+                }}
                 onError={() => {
+                  setVideoBuffering(false);
                   setVideoError(
                     'This video format or codec could not be decoded by your browser. Try an H.264 MP4 or WebM file.'
                   );
@@ -660,6 +723,14 @@ export function RunwayViewport({
                 onPause={() => setIsPlaying(false)}
                 className="h-full w-full object-fill bg-slate-950"
               />
+
+              {videoBuffering && !videoError && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-950/55">
+                  <span className="rounded-md border border-slate-700 bg-slate-950/90 px-3 py-1.5 font-mono text-[11px] font-medium text-slate-200">
+                    Buffering video frame...
+                  </span>
+                </div>
+              )}
 
               {videoError && (
                 <div className="absolute inset-0 flex items-center justify-center bg-slate-950/90 p-5 text-center">
@@ -890,7 +961,11 @@ export function RunwayViewport({
 
                         <div className="hidden sm:block absolute -bottom-5 left-0 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[10px] text-slate-100 tabular-nums whitespace-nowrap">
                           {track.isAirborne ? 'Airborne Climb' : track.phase}
-                          {track.speedKt > 0 ? ` · ${track.speedKt} kt` : ''}
+                          {track.speedKt > 0
+                            ? track.calibrated === false
+                              ? ` · ~${track.speedKt} est. (uncal)`
+                              : ` · ${track.speedKt} kt`
+                            : ''}
                         </div>
                       </div>
                     );

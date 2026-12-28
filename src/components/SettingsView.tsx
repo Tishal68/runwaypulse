@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { CheckCircle2, Loader2, RefreshCw, Server, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Server, XCircle } from 'lucide-react';
 import { testBackendConnection } from '../services/backendClient';
 import type { ConnectionTestResult, DetectorSettings, OperatingMode } from '../types/aviation';
 import { DEFAULT_DETECTOR_SETTINGS } from '../utils/cvTracker';
-import { validateBackendUrl } from '../utils/simulation';
+import { isInsecureRemoteHttp, validateBackendUrl } from '../utils/validators';
 
 interface SettingsViewProps {
   operatingMode: OperatingMode;
@@ -145,6 +145,15 @@ export function SettingsView({
             <p className="mt-2 text-[12px] text-[#DC2626] dark:text-[#F87171]">
               {validationError}
             </p>
+          )}
+          {!validationError && isInsecureRemoteHttp(urlInput) && (
+            <div className="mt-2.5 flex items-start gap-2 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>
+                Plaintext <span className="font-mono">http://</span> detected for a non-localhost host. Prefer{' '}
+                <span className="font-mono">https://</span> (and <span className="font-mono">wss://</span>) for remote airside monitoring backends.
+              </span>
+            </div>
           )}
         </div>
 
@@ -313,6 +322,16 @@ export function SettingsView({
             />
           </label>
         </div>
+      </section>
+
+      {/* Operational Disclaimer */}
+      <section className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 dark:border-[#1E293B] dark:bg-[#0B1120]">
+        <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#CBD5E1]">
+          Operational Scope Disclaimer
+        </h2>
+        <p className="mt-1 text-[12px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+          RunwayPulse is a <strong>decision-support and situational-awareness prototype</strong>. It is not certified for primary air traffic control (ATC) separation, surface movement guidance, or safety-critical runway clearance decisions. Speed and distance estimates from uncalibrated video pixels are labeled accordingly.
+        </p>
       </section>
 
       {/* Simulation Controls */}

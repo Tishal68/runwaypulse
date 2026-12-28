@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnalyticsView } from './components/AnalyticsView';
 import { FlightArchiveView } from './components/FlightArchiveView';
 import { FodWildlifeView } from './components/FodWildlifeView';
@@ -14,13 +14,14 @@ import {
 } from './data/seedData';
 import {
   buildWsTelemetryUrl,
+  calculateBackoffMs,
   fetchBackendAlerts,
   fetchBackendFlights,
 } from './services/backendClient';
 import type { DetectorEngineStatus } from './services/videoDetector';
 import type {
   ActiveTrack,
-  BackendTelemetryPayload,
+  AlertStatus,
   ConnectionState,
   DetectorSettings,
   FlightRecord,
@@ -31,14 +32,28 @@ import type {
   RiskAssessment,
   RunwayId,
   TurnaroundAircraft,
+  VideoSourceMeta,
   ViewId,
 } from './types/aviation';
-import { DEFAULT_DETECTOR_SETTINGS } from './utils/cvTracker';
 import {
-  advanceTurnaroundMilestone,
-  formatUtcTime,
-  transitionAlertStatus,
-} from './utils/simulation';
+  appendFlightRecords,
+  appendRunwayEvents,
+  createInitialRunwayStore,
+  deriveMonitoringState,
+  isAlertUnresolved,
+  MAX_ALERTS_BUFFER,
+  MAX_EVENTS_BUFFER,
+  MAX_FLIGHTS_BUFFER,
+  type PerRunwayStore,
+  shouldDedupeAlert,
+  transitionHazardAlert,
+} from './utils/runwayStore';
+import { advanceTurnaroundMilestone, formatUtcTime } from './utils/simulation';
+import {
+  safeParseJson,
+  validateDetectorSettings,
+  validateTelemetryPayload,
+} from './utils/validators';
 
 const STORAGE_KEYS = {
   darkMode: 'runwaypulse.darkMode',
@@ -46,31 +61,6 @@ const STORAGE_KEYS = {
   sidebarCollapsed: 'runwaypulse.sidebarCollapsed',
   detectorSettings: 'runwaypulse.detectorSettings',
 };
-
-const INITIAL_RISK: RiskAssessment = {
-  level: 'CLEAR',
-  reason: 'Runway surface clear · scanning incoming frames',
-  minSeparationPct: null,
-  surfaceAircraftCount: 0,
-  airborneAircraftCount: 0,
-  vehicleCount: 0,
-  wildlifeCount: 0,
-  conflictTrackIds: [],
-  persistenceFrames: 0,
-};
-
-function readDetectorSettings(): DetectorSettings {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.detectorSettings);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<DetectorSettings>;
-      return { ...DEFAULT_DETECTOR_SETTINGS, ...parsed };
-    }
-  } catch {
-    // Fallback to defaults
-  }
-  return DEFAULT_DETECTOR_SETTINGS;
-}
 
 function readBool(key: string, fallback: boolean): boolean {
   try {
@@ -89,18 +79,13 @@ function readString(key: string, fallback: string): string {
   }
 }
 
-function buildInitialEvents(runway: RunwayId): LiveEvent[] {
-  const nowUtc = formatUtcTime(new Date());
-  return [
-    {
-      id: `evt-boot-${runway}`,
-      timestampUtc: nowUtc,
-      trackId: 'SYSTEM',
-      message: `Initialized real-time CV monitor on ${runway}`,
-      runway,
-      severity: 'info',
-    },
-  ];
+function readDetectorSettings(): DetectorSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.detectorSettings);
+    return validateDetectorSettings(safeParseJson(raw));
+  } catch {
+    return validateDetectorSettings(null);
+  }
 }
 
 export default function App() {
@@ -117,6 +102,7 @@ export default function App() {
     readString(STORAGE_KEYS.backendUrl, 'http://localhost:8000')
   );
   const [connectionState, setConnectionState] = useState<ConnectionState>('simulation_live');
+  const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
   const [engineStatus, setEngineStatus] = useState<DetectorEngineStatus>('initializing');
 
   const [overlays, setOverlays] = useState<OverlayConfig>({
@@ -129,18 +115,24 @@ export default function App() {
   const [detectorSettings, setDetectorSettings] = useState<DetectorSettings>(() =>
     readDetectorSettings()
   );
-  const [riskAssessment, setRiskAssessment] = useState<RiskAssessment>(INITIAL_RISK);
 
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [utcClock, setUtcClock] = useState<string>(() => formatUtcTime(new Date()));
-  const [tracks, setTracks] = useState<ActiveTrack[]>([]);
-  const [events, setEvents] = useState<LiveEvent[]>(() => buildInitialEvents('RWY 27L'));
-  const [latencyMs, setLatencyMs] = useState<number>(0);
-  const [fps, setFps] = useState<number>(0);
-  const [lastRotSec, setLastRotSec] = useState<number>(46.2);
+
+  // Per-runway isolated state store (preserves events, KPIs, and tracks across switches)
+  const [runwayStore, setRunwayStore] = useState<PerRunwayStore>(() =>
+    createInitialRunwayStore(formatUtcTime(new Date()))
+  );
 
   const [flights, setFlights] = useState<FlightRecord[]>(INITIAL_FLIGHT_ARCHIVE);
+  const [flightsTruncated, setFlightsTruncated] = useState(false);
   const [alerts, setAlerts] = useState<HazardAlert[]>(INITIAL_HAZARD_ALERTS);
   const [turnarounds, setTurnarounds] = useState<TurnaroundAircraft[]>(INITIAL_TURNAROUNDS);
+
+  const activeRunwayRef = useRef<RunwayId>(activeRunway);
+  activeRunwayRef.current = activeRunway;
+
+  const activeState = runwayStore[activeRunway];
 
   // Sync Tailwind v4 `.dark` class on <html>
   useEffect(() => {
@@ -176,10 +168,12 @@ export default function App() {
     }
   }, [detectorSettings]);
 
-  // 1Hz UTC clock and live TOBT countdown
+  // 1Hz UTC clock, staleness watchdog ticker, and live TOBT countdown
   useEffect(() => {
     const id = window.setInterval(() => {
-      setUtcClock(formatUtcTime(new Date()));
+      const now = Date.now();
+      setNowMs(now);
+      setUtcClock(formatUtcTime(new Date(now)));
       setTurnarounds((prev) =>
         prev.map((ac) => {
           const isComplete =
@@ -193,24 +187,28 @@ export default function App() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Live FastAPI WebSocket + REST integration
+  // Live FastAPI WebSocket with exponential backoff reconnect + runtime validation
   useEffect(() => {
     if (operatingMode !== 'backend') {
       setConnectionState('simulation_live');
+      setReconnectAttempt(0);
       return;
     }
 
     let cancelled = false;
-    setConnectionState('connecting');
+    let attempt = 0;
+    let ws: WebSocket | null = null;
+    let retryTimer: number | null = null;
 
     Promise.all([fetchBackendFlights(backendUrl), fetchBackendAlerts(backendUrl)]).then(
       ([remoteFlights, remoteAlerts]) => {
         if (cancelled) return;
         if (remoteFlights && remoteFlights.length > 0) {
-          setFlights(remoteFlights);
+          setFlights(remoteFlights.slice(0, MAX_FLIGHTS_BUFFER));
+          setFlightsTruncated(remoteFlights.length > MAX_FLIGHTS_BUFFER);
         }
         if (remoteAlerts && remoteAlerts.length > 0) {
-          setAlerts(remoteAlerts);
+          setAlerts(remoteAlerts.slice(0, MAX_ALERTS_BUFFER));
         }
       }
     );
@@ -221,45 +219,87 @@ export default function App() {
       return;
     }
 
-    let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(wsUrl);
+    const connect = () => {
+      if (cancelled) return;
+      setConnectionState('connecting');
+      setReconnectAttempt(attempt);
+
+      try {
+        ws = new WebSocket(wsUrl);
+      } catch {
+        setConnectionState('offline');
+        const delay = calculateBackoffMs(attempt);
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        retryTimer = window.setTimeout(connect, delay);
+        return;
+      }
+
       ws.onopen = () => {
-        if (!cancelled) setConnectionState('connected');
+        if (cancelled) return;
+        attempt = 0;
+        setReconnectAttempt(0);
+        setConnectionState('connected');
       };
+
       ws.onmessage = (event) => {
         if (cancelled) return;
-        try {
-          const payload = JSON.parse(event.data) as BackendTelemetryPayload;
-          if (payload.latencyMs !== undefined) setLatencyMs(payload.latencyMs);
-          if (payload.fps !== undefined) setFps(payload.fps);
-          if (payload.lastRotSec !== undefined) setLastRotSec(payload.lastRotSec);
-          if (payload.activeTracks) setTracks(payload.activeTracks);
-          if (payload.event) {
-            setEvents((prev) => [payload.event!, ...prev].slice(0, 30));
-          }
-        } catch {
-          // Ignore malformed frame
-        }
+        const raw = typeof event.data === 'string' ? safeParseJson(event.data) : null;
+        const payload = validateTelemetryPayload(raw);
+        if (!payload) return;
+
+        const targetRunway: RunwayId = payload.runway ?? activeRunwayRef.current;
+        const recvMs = Date.now();
+
+        setRunwayStore((prev) => {
+          const cur = prev[targetRunway];
+          const nextEventsResult = payload.event
+            ? appendRunwayEvents(cur.events, [payload.event], cur.eventsTruncated, MAX_EVENTS_BUFFER)
+            : { events: cur.events, truncated: cur.eventsTruncated };
+
+          return {
+            ...prev,
+            [targetRunway]: {
+              ...cur,
+              tracks: payload.activeTracks ?? cur.tracks,
+              latencyMs: payload.latencyMs ?? cur.latencyMs,
+              fps: payload.fps ?? cur.fps,
+              lastRotSec: payload.lastRotSec ?? cur.lastRotSec,
+              riskAssessment: payload.risk ?? cur.riskAssessment,
+              events: nextEventsResult.events,
+              eventsTruncated: nextEventsResult.truncated,
+              lastUpdatedMs: recvMs,
+            },
+          };
+        });
       };
+
       ws.onerror = () => {
         if (!cancelled) setConnectionState('offline');
       };
+
       ws.onclose = () => {
-        if (!cancelled) setConnectionState('offline');
+        if (cancelled) return;
+        setConnectionState('offline');
+        const delay = calculateBackoffMs(attempt);
+        attempt += 1;
+        setReconnectAttempt(attempt);
+        retryTimer = window.setTimeout(connect, delay);
       };
-    } catch {
-      setConnectionState('offline');
-    }
+    };
+
+    connect();
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       ws?.close();
     };
   }, [operatingMode, backendUrl]);
 
   const handleDetectionUpdate = useCallback(
     (payload: {
+      runway: RunwayId;
       tracks: ActiveTrack[];
       inferenceMs: number;
       fps: number;
@@ -267,89 +307,173 @@ export default function App() {
       completions: FlightRecord[];
       engine: DetectorEngineStatus;
       risk: RiskAssessment;
+      heartbeatMs?: number;
     }) => {
-      setTracks(payload.tracks);
-      setLatencyMs(payload.inferenceMs);
-      setFps(payload.fps);
-      setEngineStatus(payload.engine);
-      setRiskAssessment(payload.risk);
+      // Drop stale async updates from an inactive runway switch
+      if (payload.runway !== activeRunwayRef.current) return;
 
-      if (payload.events.length > 0) {
-        setEvents((prev) => [...payload.events, ...prev].slice(0, 30));
-      }
-      if (payload.completions.length > 0) {
+      setEngineStatus(payload.engine);
+
+      setRunwayStore((prev) => {
+        const cur = prev[payload.runway];
+        const nextEventsResult = appendRunwayEvents(
+          cur.events,
+          payload.events,
+          cur.eventsTruncated,
+          MAX_EVENTS_BUFFER
+        );
         const latestRot = payload.completions[0]?.rotSec;
-        if (latestRot) setLastRotSec(latestRot);
-        setFlights((prev) => [...payload.completions, ...prev].slice(0, 60));
+        return {
+          ...prev,
+          [payload.runway]: {
+            ...cur,
+            tracks: payload.tracks,
+            latencyMs: payload.inferenceMs,
+            fps: payload.fps,
+            riskAssessment: payload.risk,
+            events: nextEventsResult.events,
+            eventsTruncated: nextEventsResult.truncated,
+            lastRotSec: latestRot ?? cur.lastRotSec,
+            lastUpdatedMs: payload.heartbeatMs !== undefined ? payload.heartbeatMs : cur.lastUpdatedMs,
+          },
+        };
+      });
+
+      if (payload.completions.length > 0) {
+        setFlights((prev) => {
+          const res = appendFlightRecords(
+            prev,
+            payload.completions,
+            flightsTruncated,
+            MAX_FLIGHTS_BUFFER
+          );
+          if (res.truncated) setFlightsTruncated(true);
+          return res.items;
+        });
       }
+    },
+    [flightsTruncated]
+  );
+
+  const handleVideoStatusChange = useCallback(
+    (payload: {
+      runway: RunwayId;
+      videoSource: VideoSourceMeta | null;
+      videoPaused: boolean;
+      videoBuffering: boolean;
+    }) => {
+      setRunwayStore((prev) => {
+        const cur = prev[payload.runway];
+        return {
+          ...prev,
+          [payload.runway]: {
+            ...cur,
+            videoSource: payload.videoSource,
+            videoPaused: payload.videoPaused,
+            videoBuffering: payload.videoBuffering,
+            lastUpdatedMs: payload.videoSource ? cur.lastUpdatedMs : null,
+          },
+        };
+      });
     },
     []
   );
 
   const handleSnapshotCaptured = useCallback((record: FlightRecord) => {
-    setFlights((prev) => [record, ...prev].slice(0, 60));
-    setEvents((prev) =>
-      [
-        {
-          id: `evt-snap-${record.id}`,
-          timestampUtc: record.timestampUtc,
-          trackId: record.trackId,
-          message: `Snapshot saved to Flight Archive (${record.exitTaxiway})`,
-          runway: record.runway,
-          severity: record.status === 'Alert' ? 'critical' as const : 'success' as const,
-        },
+    setFlights((prev) => {
+      const res = appendFlightRecords(prev, [record], flightsTruncated, MAX_FLIGHTS_BUFFER);
+      if (res.truncated) setFlightsTruncated(true);
+      return res.items;
+    });
+    setRunwayStore((prev) => {
+      const cur = prev[record.runway];
+      const nextEv: LiveEvent = {
+        id: `evt-snap-${record.id}`,
+        timestampUtc: record.timestampUtc,
+        trackId: record.trackId,
+        message: `Snapshot saved to Flight Archive (${record.exitTaxiway})`,
+        runway: record.runway,
+        severity: record.status === 'Alert' ? 'critical' : 'success',
+      };
+      const merged = appendRunwayEvents(cur.events, [nextEv], cur.eventsTruncated, MAX_EVENTS_BUFFER);
+      return {
         ...prev,
-      ].slice(0, 30)
-    );
-  }, []);
+        [record.runway]: { ...cur, events: merged.events, eventsTruncated: merged.truncated },
+      };
+    });
+  }, [flightsTruncated]);
 
-  const handleAutoIncursionAlert = useCallback((alert: HazardAlert) => {
-    setAlerts((prev) => [alert, ...prev].slice(0, 40));
-    setEvents((prev) =>
-      [
-        {
+  const handleAutoIncursionAlert = useCallback(
+    (alert: HazardAlert) => {
+      const dedupeKey = alert.dedupeKey ?? `${alert.category}:${alert.sector}`;
+      const tsMs = alert.lastTriggeredMs ?? Date.now();
+
+      setAlerts((prev) => {
+        if (shouldDedupeAlert(prev, dedupeKey, tsMs)) return prev;
+        return [alert, ...prev].slice(0, MAX_ALERTS_BUFFER);
+      });
+
+      setRunwayStore((prev) => {
+        const target = activeRunwayRef.current;
+        const cur = prev[target];
+        const nextEv: LiveEvent = {
           id: `evt-auto-inc-${alert.id}`,
           timestampUtc: alert.timestampUtc,
           trackId: alert.category.toUpperCase(),
           message: `Evidence auto-saved to Safety queue: ${alert.title}`,
-          runway: activeRunway,
-          severity: 'critical' as const,
-        },
-        ...prev,
-      ].slice(0, 30)
-    );
-  }, [activeRunway]);
+          runway: target,
+          severity: 'critical',
+        };
+        const merged = appendRunwayEvents(cur.events, [nextEv], cur.eventsTruncated, MAX_EVENTS_BUFFER);
+        return {
+          ...prev,
+          [target]: { ...cur, events: merged.events, eventsTruncated: merged.truncated },
+        };
+      });
+    },
+    []
+  );
 
+  // Switch runway WITHOUT wiping per-runway history or KPIs
   const handleSelectRunway = useCallback((runway: RunwayId) => {
     setActiveRunway(runway);
-    setTracks([]);
-    setRiskAssessment(INITIAL_RISK);
-    setEvents(buildInitialEvents(runway));
   }, []);
 
   const handleToggleOverlay = useCallback((key: keyof OverlayConfig) => {
     setOverlays((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
-  const handleDispatchAlert = useCallback((id: string) => {
-    const nowUtc = formatUtcTime(new Date());
-    setAlerts((prev) =>
-      prev.map((alert) => {
-        if (alert.id !== id) return alert;
-        const nextStatus = transitionAlertStatus(alert.status);
-        return {
-          ...alert,
-          status: nextStatus,
-          dispatchedUnit:
-            nextStatus === 'Open'
-              ? undefined
-              : alert.dispatchedUnit ??
-                (alert.category === 'Wildlife' ? 'Wildlife-2' : 'OPS-Unit 1'),
-          updatedAtUtc: nowUtc,
-        };
-      })
-    );
-  }, []);
+  const handleTransitionAlert = useCallback(
+    (
+      id: string,
+      nextStatus: AlertStatus,
+      options?: { note?: string; confirmReopen?: boolean }
+    ): { ok: boolean; error?: string } => {
+      const nowUtc = formatUtcTime(new Date());
+      let result: { ok: boolean; error?: string } = { ok: false, error: 'Alert not found.' };
+
+      setAlerts((prev) =>
+        prev.map((alert) => {
+          if (alert.id !== id) return alert;
+          const res = transitionHazardAlert(alert, {
+            nextStatus,
+            nowUtc,
+            note: options?.note,
+            confirmReopen: options?.confirmReopen,
+          });
+          if (!res.ok) {
+            result = { ok: false, error: res.error };
+            return alert;
+          }
+          result = { ok: true };
+          return res.alert;
+        })
+      );
+
+      return result;
+    },
+    []
+  );
 
   const handleAdvanceMilestone = useCallback((id: string) => {
     const nowUtc = formatUtcTime(new Date());
@@ -359,27 +483,55 @@ export default function App() {
   }, []);
 
   const handleResetSimulation = useCallback(() => {
-    setTracks([]);
-    setRiskAssessment(INITIAL_RISK);
-    setDetectorSettings(DEFAULT_DETECTOR_SETTINGS);
-    setEvents(buildInitialEvents(activeRunway));
+    const nowUtc = formatUtcTime(new Date());
+    setRunwayStore(createInitialRunwayStore(nowUtc));
+    setDetectorSettings(validateDetectorSettings(null));
     setFlights(INITIAL_FLIGHT_ARCHIVE);
+    setFlightsTruncated(false);
     setAlerts(INITIAL_HAZARD_ALERTS);
     setTurnarounds(INITIAL_TURNAROUNDS);
     setOperatingMode('simulation');
-    setLatencyMs(0);
-    setFps(0);
-  }, [activeRunway]);
+    setReconnectAttempt(0);
+  }, []);
 
   const openAlertsCount = useMemo(
-    () => alerts.filter((a) => a.status !== 'Cleared').length,
+    () => alerts.filter((a) => isAlertUnresolved(a.status)).length,
     [alerts]
   );
 
   const activeIncursionCount = useMemo(
-    () => (riskAssessment.level === 'INCURSION' ? 1 : 0),
-    [riskAssessment.level]
+    () => (activeState.riskAssessment.level === 'INCURSION' ? 1 : 0),
+    [activeState.riskAssessment.level]
   );
+
+  const monitoringState = useMemo(
+    () =>
+      deriveMonitoringState({
+        operatingMode,
+        connectionState,
+        engineStatus,
+        hasVideoSource: Boolean(activeState.videoSource),
+        videoPaused: activeState.videoPaused,
+        videoBuffering: activeState.videoBuffering,
+        lastUpdatedMs: activeState.lastUpdatedMs,
+        nowMs,
+      }),
+    [
+      operatingMode,
+      connectionState,
+      engineStatus,
+      activeState.videoSource,
+      activeState.videoPaused,
+      activeState.videoBuffering,
+      activeState.lastUpdatedMs,
+      nowMs,
+    ]
+  );
+
+  const lastTelemetryAgeSec =
+    activeState.lastUpdatedMs !== null
+      ? Math.max(0, Math.floor((nowMs - activeState.lastUpdatedMs) / 1000))
+      : null;
 
   return (
     <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A] dark:bg-[#090E1A] dark:text-[#F1F5F9]">
@@ -398,9 +550,12 @@ export default function App() {
           activeRunway={activeRunway}
           onSelectRunway={handleSelectRunway}
           utcClock={utcClock}
-          connectionState={connectionState}
-          latencyMs={latencyMs}
-          fps={fps}
+          monitoringState={monitoringState}
+          operatingMode={operatingMode}
+          reconnectAttempt={reconnectAttempt}
+          lastTelemetryAgeSec={lastTelemetryAgeSec}
+          latencyMs={activeState.latencyMs}
+          fps={activeState.fps}
           darkMode={darkMode}
           onToggleDarkMode={() => setDarkMode((d) => !d)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
@@ -412,13 +567,14 @@ export default function App() {
             {activeView === 'live' && (
               <LiveMonitorView
                 runway={activeRunway}
-                tracks={tracks}
-                events={events}
+                tracks={activeState.tracks}
+                events={activeState.events}
+                eventsTruncated={activeState.eventsTruncated}
                 overlays={overlays}
                 onToggleOverlay={handleToggleOverlay}
                 movementsToday={flights.length}
-                lastRotSec={lastRotSec}
-                latencyMs={latencyMs}
+                lastRotSec={activeState.lastRotSec}
+                latencyMs={activeState.latencyMs}
                 activeAlertsCount={openAlertsCount + activeIncursionCount}
                 operatingMode={operatingMode}
                 backendUrl={backendUrl}
@@ -426,10 +582,11 @@ export default function App() {
                 engineStatus={engineStatus}
                 detectorSettings={detectorSettings}
                 onUpdateDetectorSettings={setDetectorSettings}
-                riskAssessment={riskAssessment}
+                riskAssessment={activeState.riskAssessment}
                 onSwitchToSimulation={() => setOperatingMode('simulation')}
                 onOpenAlerts={() => setActiveView('fod')}
                 onDetectionUpdate={handleDetectionUpdate}
+                onVideoStatusChange={handleVideoStatusChange}
                 onSnapshotCaptured={handleSnapshotCaptured}
                 onAutoIncursionAlert={handleAutoIncursionAlert}
               />
@@ -439,10 +596,12 @@ export default function App() {
               <AnalyticsView flights={flights} alerts={alerts} />
             )}
 
-            {activeView === 'archive' && <FlightArchiveView flights={flights} />}
+            {activeView === 'archive' && (
+              <FlightArchiveView flights={flights} flightsTruncated={flightsTruncated} />
+            )}
 
             {activeView === 'fod' && (
-              <FodWildlifeView alerts={alerts} onDispatchAlert={handleDispatchAlert} />
+              <FodWildlifeView alerts={alerts} onTransitionAlert={handleTransitionAlert} />
             )}
 
             {activeView === 'turnaround' && (

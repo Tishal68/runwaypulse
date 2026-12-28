@@ -146,7 +146,9 @@ export function Sidebar({
         {!collapsed && (
           <div className="border-t border-[#E2E8F0] px-4 py-3 text-[11px] text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
             <div className="font-medium text-[#0F172A] dark:text-[#E2E8F0]">Tower Console</div>
-            <div className="mt-0.5 font-mono tabular-nums">YOLO11m · Airside CV</div>
+            <div className="mt-0.5 leading-snug text-[10px]">
+              Situational-awareness prototype · Not certified for primary ATC separation
+            </div>
           </div>
         )}
       </aside>

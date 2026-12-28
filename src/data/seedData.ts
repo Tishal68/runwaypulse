@@ -1,3 +1,7 @@
+import runwayDayImg from '../assets/images/runway_tower_day_1798307193712.jpg';
+import runwayNightImg from '../assets/images/runway_tower_night_1798307193815.jpg';
+import fodDebrisImg from '../assets/images/fod_debris_scan_1798307195738.jpg';
+import wildlifeImg from '../assets/images/wildlife_approach_1798307196019.jpg';
 import type {
   FlightRecord,
   HazardAlert,
@@ -6,10 +10,10 @@ import type {
   TurnaroundAircraft,
 } from '../types/aviation';
 
-export const RUNWAY_DAY_IMAGE = '/src/assets/images/runway_tower_day_1798307193712.jpg';
-export const RUNWAY_NIGHT_IMAGE = '/src/assets/images/runway_tower_night_1798307193815.jpg';
-export const FOD_DEBRIS_IMAGE = '/src/assets/images/fod_debris_scan_1798307195738.jpg';
-export const WILDLIFE_IMAGE = '/src/assets/images/wildlife_approach_1798307196019.jpg';
+export const RUNWAY_DAY_IMAGE = runwayDayImg;
+export const RUNWAY_NIGHT_IMAGE = runwayNightImg;
+export const FOD_DEBRIS_IMAGE = fodDebrisImg;
+export const WILDLIFE_IMAGE = wildlifeImg;
 
 /**
  * Default normalized SVG polygons (viewBox 1000 x 562.5).
@@ -416,6 +420,11 @@ export const INITIAL_HAZARD_ALERTS: HazardAlert[] = [
     confidence: 0.94,
     imageUrl: FOD_DEBRIS_IMAGE,
     updatedAtUtc: '09:41:06',
+    source: 'demo',
+    dedupeKey: 'FOD:RWY 27L · Sector B3',
+    auditTrail: [
+      { timestampUtc: '09:41:06', action: 'Alert created', note: 'Sample FOD detection record' },
+    ],
   },
   {
     id: 'hz-02',
@@ -425,13 +434,19 @@ export const INITIAL_HAZARD_ALERTS: HazardAlert[] = [
     description:
       'Optical tracking detected approximately 14 gulls maneuvering near approach light stanchions 180 m ahead of threshold.',
     severity: 'Medium',
-    status: 'Open',
+    status: 'Acknowledged',
     sector: 'RWY 27L · Approach AP-1',
     coordinates: '51.4694° N, 0.4408° W',
     countLabel: '~14 birds · 40 ft AGL',
     confidence: 0.91,
     imageUrl: WILDLIFE_IMAGE,
-    updatedAtUtc: '09:39:14',
+    updatedAtUtc: '09:40:02',
+    source: 'demo',
+    dedupeKey: 'Wildlife:RWY 27L · Approach AP-1',
+    auditTrail: [
+      { timestampUtc: '09:39:14', action: 'Alert created', note: 'Sample wildlife proximity event' },
+      { timestampUtc: '09:40:02', action: 'Open → Acknowledged', note: 'Tower monitoring short final' },
+    ],
   },
   {
     id: 'hz-03',
@@ -448,6 +463,13 @@ export const INITIAL_HAZARD_ALERTS: HazardAlert[] = [
     confidence: 0.84,
     dispatchedUnit: 'OPS-Unit 3',
     updatedAtUtc: '09:32:10',
+    source: 'demo',
+    dedupeKey: 'FOD:RWY 27L · Sector A5',
+    auditTrail: [
+      { timestampUtc: '09:28:50', action: 'Alert created' },
+      { timestampUtc: '09:30:15', action: 'Open → Acknowledged' },
+      { timestampUtc: '09:32:10', action: 'Acknowledged → Dispatched', note: 'Assigned OPS-Unit 3' },
+    ],
   },
   {
     id: 'hz-04',
@@ -457,13 +479,20 @@ export const INITIAL_HAZARD_ALERTS: HazardAlert[] = [
     description:
       'Raptor observed stationary on weather mast outside protected obstacle free zone. No flight path intersection.',
     severity: 'Low',
-    status: 'Cleared',
+    status: 'Resolved',
     sector: 'RWY 09R · Sector N2',
     coordinates: '51.4658° N, 0.4510° W',
     countLabel: '1 bird · Stationary',
     confidence: 0.88,
     dispatchedUnit: 'Wildlife-1',
     updatedAtUtc: '09:22:05',
+    source: 'demo',
+    dedupeKey: 'Wildlife:RWY 09R · Sector N2',
+    auditTrail: [
+      { timestampUtc: '09:12:33', action: 'Alert created' },
+      { timestampUtc: '09:15:10', action: 'Open → Dispatched', note: 'Assigned Wildlife-1' },
+      { timestampUtc: '09:22:05', action: 'Dispatched → Resolved', note: 'Bird departed north perimeter; sector clear' },
+    ],
   },
 ];
 

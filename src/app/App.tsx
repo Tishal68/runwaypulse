@@ -16,14 +16,21 @@ import {
 import {
   buildWsTelemetryUrl,
   calculateBackoffMs,
+  createBackendAlert,
+  createBackendFlight,
   fetchBackendAlerts,
   fetchBackendFlights,
+  fetchModelStatus,
+  testBackendConnection,
+  transitionBackendAlertStatus,
+  type BackendModelStatus,
 } from '../services/backendClient';
 import type { DetectorEngineStatus } from '../services/videoDetector';
 import type {
   ActiveTrack,
   AlertStatus,
   ConnectionState,
+  ConnectionTestResult,
   DetectorSettings,
   FlightRecord,
   HazardAlert,
@@ -58,10 +65,21 @@ import {
 
 const STORAGE_KEYS = {
   darkMode: 'runwaypulse.darkMode',
+  operatingMode: 'runwaypulse.operatingMode',
   backendUrl: 'runwaypulse.backendUrl',
   sidebarCollapsed: 'runwaypulse.sidebarCollapsed',
   detectorSettings: 'runwaypulse.detectorSettings',
 };
+
+function readOperatingMode(): OperatingMode {
+  try {
+    return localStorage.getItem(STORAGE_KEYS.operatingMode) === 'backend'
+      ? 'backend'
+      : 'simulation';
+  } catch {
+    return 'simulation';
+  }
+}
 
 function readBool(key: string, fallback: boolean): boolean {
   try {
@@ -98,10 +116,12 @@ export default function App() {
   );
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [operatingMode, setOperatingMode] = useState<OperatingMode>('simulation');
+  const [operatingMode, setOperatingMode] = useState<OperatingMode>(() => readOperatingMode());
   const [backendUrl, setBackendUrl] = useState<string>(() =>
-    readString(STORAGE_KEYS.backendUrl, 'http://localhost:8000')
+    readString(STORAGE_KEYS.backendUrl, 'http://127.0.0.1:8000')
   );
+  const [backendTestResult, setBackendTestResult] = useState<ConnectionTestResult | null>(null);
+  const [backendModelStatus, setBackendModelStatus] = useState<BackendModelStatus | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('simulation_live');
   const [reconnectAttempt, setReconnectAttempt] = useState<number>(0);
   const [engineStatus, setEngineStatus] = useState<DetectorEngineStatus>('initializing');
@@ -158,6 +178,14 @@ export default function App() {
 
   useEffect(() => {
     try {
+      localStorage.setItem(STORAGE_KEYS.operatingMode, operatingMode);
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [operatingMode]);
+
+  useEffect(() => {
+    try {
       localStorage.setItem(STORAGE_KEYS.backendUrl, backendUrl);
     } catch {
       // Ignore storage quota issues
@@ -204,18 +232,23 @@ export default function App() {
     let ws: WebSocket | null = null;
     let retryTimer: number | null = null;
 
-    Promise.all([fetchBackendFlights(backendUrl), fetchBackendAlerts(backendUrl)]).then(
-      ([remoteFlights, remoteAlerts]) => {
-        if (cancelled) return;
-        if (remoteFlights && remoteFlights.length > 0) {
-          setFlights(remoteFlights.slice(0, MAX_FLIGHTS_BUFFER));
-          setFlightsTruncated(remoteFlights.length > MAX_FLIGHTS_BUFFER);
-        }
-        if (remoteAlerts && remoteAlerts.length > 0) {
-          setAlerts(remoteAlerts.slice(0, MAX_ALERTS_BUFFER));
-        }
+    Promise.all([
+      testBackendConnection(backendUrl),
+      fetchModelStatus(backendUrl),
+      fetchBackendFlights(backendUrl),
+      fetchBackendAlerts(backendUrl),
+    ]).then(([connRes, mStatus, remoteFlights, remoteAlerts]) => {
+      if (cancelled) return;
+      setBackendTestResult(connRes);
+      setBackendModelStatus(mStatus);
+      if (remoteFlights && remoteFlights.length > 0) {
+        setFlights(remoteFlights.slice(0, MAX_FLIGHTS_BUFFER));
+        setFlightsTruncated(remoteFlights.length > MAX_FLIGHTS_BUFFER);
       }
-    );
+      if (remoteAlerts && remoteAlerts.length > 0) {
+        setAlerts(remoteAlerts.slice(0, MAX_ALERTS_BUFFER));
+      }
+    });
 
     const wsUrl = buildWsTelemetryUrl(backendUrl);
     if (!wsUrl) {
@@ -317,6 +350,9 @@ export default function App() {
       if (payload.runway !== activeRunwayRef.current) return;
 
       setEngineStatus(payload.engine);
+      if (payload.engine === 'backend_onnx') {
+        setConnectionState('connected');
+      }
 
       setRunwayStore((prev) => {
         const cur = prev[payload.runway];
@@ -354,9 +390,14 @@ export default function App() {
           if (res.truncated) setFlightsTruncated(true);
           return res.items;
         });
+        if (operatingMode === 'backend') {
+          payload.completions.forEach((rec) => {
+            void createBackendFlight(backendUrl, rec);
+          });
+        }
       }
     },
-    [flightsTruncated]
+    [flightsTruncated, operatingMode, backendUrl]
   );
 
   const handleVideoStatusChange = useCallback(
@@ -389,6 +430,9 @@ export default function App() {
       if (res.truncated) setFlightsTruncated(true);
       return res.items;
     });
+    if (operatingMode === 'backend') {
+      void createBackendFlight(backendUrl, record);
+    }
     setRunwayStore((prev) => {
       const cur = prev[record.runway];
       const nextEv: LiveEvent = {
@@ -405,7 +449,7 @@ export default function App() {
         [record.runway]: { ...cur, events: merged.events, eventsTruncated: merged.truncated },
       };
     });
-  }, [flightsTruncated]);
+  }, [flightsTruncated, operatingMode, backendUrl]);
 
   const handleAutoIncursionAlert = useCallback(
     (alert: HazardAlert) => {
@@ -414,6 +458,9 @@ export default function App() {
 
       setAlerts((prev) => {
         if (shouldDedupeAlert(prev, dedupeKey, tsMs)) return prev;
+        if (operatingMode === 'backend') {
+          void createBackendAlert(backendUrl, alert);
+        }
         return [alert, ...prev].slice(0, MAX_ALERTS_BUFFER);
       });
 
@@ -435,7 +482,7 @@ export default function App() {
         };
       });
     },
-    []
+    [operatingMode, backendUrl]
   );
 
   // Switch runway WITHOUT wiping per-runway history or KPIs
@@ -473,9 +520,16 @@ export default function App() {
       }
 
       setAlerts((prev) => prev.map((alert) => (alert.id === id ? res.alert : alert)));
+      if (operatingMode === 'backend') {
+        void transitionBackendAlertStatus(backendUrl, id, {
+          nextStatus,
+          note: options?.note,
+          confirmReopen: options?.confirmReopen,
+        });
+      }
       return { ok: true };
     },
-    []
+    [operatingMode, backendUrl]
   );
 
   const handleAdvanceMilestone = useCallback((id: string) => {
@@ -633,6 +687,12 @@ export default function App() {
                   onChangeMode={setOperatingMode}
                   backendUrl={backendUrl}
                   onSaveBackendUrl={setBackendUrl}
+                  testResult={backendTestResult}
+                  modelStatus={backendModelStatus}
+                  onUpdateBackendStatus={(res, mStatus) => {
+                    setBackendTestResult(res);
+                    setBackendModelStatus(mStatus);
+                  }}
                   onResetSimulation={handleResetSimulation}
                   detectorSettings={detectorSettings}
                   onUpdateDetectorSettings={setDetectorSettings}

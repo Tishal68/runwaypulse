@@ -122,7 +122,9 @@ export function LiveMonitorView({
   const activeRotTrack = tracks.find((t) => t.objectClass === 'aircraft' && t.inRoi);
   const displayedRot = activeRotTrack ? activeRotTrack.rotSec : lastRotSec;
   const detectorLabel =
-    operatingMode === 'backend' && connectionState === 'connected'
+    engineStatus === 'backend_onnx'
+      ? 'YOLO11m ONNX'
+      : operatingMode === 'backend' && connectionState === 'connected'
       ? 'YOLO11m backend'
       : engineStatus === 'coco_ssd_ready'
       ? detectorSettings.modelBase === 'mobilenet_v2'

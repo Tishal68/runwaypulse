@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./backend/runwaypulse.db"
 
     # CORS allowlist (comma-separated origins)
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173,http://127.0.0.1:4173"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://127.0.0.1:5173"
 
     # Optional API key guarding mutating endpoints (leave empty for local dev)
     api_key: str = ""

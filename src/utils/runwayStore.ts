@@ -120,6 +120,10 @@ export function deriveMonitoringState(input: MonitoringStateInput): MonitoringSt
     if (input.connectionState === 'offline') return 'OFFLINE';
     if (input.connectionState === 'connecting') return 'BUFFERING';
     if (input.connectionState === 'connected') {
+      if (input.hasVideoSource) {
+        if (input.videoBuffering) return 'BUFFERING';
+        if (input.videoPaused) return 'PAUSED';
+      }
       if (input.lastUpdatedMs === null) return 'BUFFERING';
       if (input.nowMs - input.lastUpdatedMs > threshold) return 'STALE';
       return 'BACKEND_LIVE';

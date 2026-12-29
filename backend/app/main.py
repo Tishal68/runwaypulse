@@ -217,6 +217,7 @@ def ready(db: Session = Depends(get_db)) -> dict[str, Any]:
         "storage": storage.backend_name,
         "sahiEnabled": settings.enable_sahi,
         "modelAvailable": resolved_model is not None,
+        "streamAttached": False,
     }
 
 

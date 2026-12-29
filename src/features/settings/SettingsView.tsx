@@ -14,6 +14,12 @@ interface SettingsViewProps {
   onChangeMode: (mode: OperatingMode) => void;
   backendUrl: string;
   onSaveBackendUrl: (url: string) => void;
+  testResult: ConnectionTestResult | null;
+  modelStatus: BackendModelStatus | null;
+  onUpdateBackendStatus: (
+    result: ConnectionTestResult | null,
+    modelStatus: BackendModelStatus | null
+  ) => void;
   onResetSimulation: () => void;
   detectorSettings: DetectorSettings;
   onUpdateDetectorSettings: (next: DetectorSettings) => void;
@@ -24,36 +30,31 @@ export function SettingsView({
   onChangeMode,
   backendUrl,
   onSaveBackendUrl,
+  testResult,
+  modelStatus,
+  onUpdateBackendStatus,
   onResetSimulation,
   detectorSettings,
   onUpdateDetectorSettings,
 }: SettingsViewProps) {
   const [urlInput, setUrlInput] = useState(backendUrl);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
-  const [modelStatus, setModelStatus] = useState<BackendModelStatus | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const handleSaveAndTest = async () => {
     const check = validateBackendUrl(urlInput);
     if (!check.valid) {
       setValidationError(check.error ?? 'Invalid URL');
-      setTestResult(null);
-      setModelStatus(null);
+      onUpdateBackendStatus(null, null);
       return;
     }
     setValidationError(null);
     onSaveBackendUrl(check.normalized);
     setTesting(true);
     const res = await testBackendConnection(check.normalized);
-    if (res.ok) {
-      const mStatus = await fetchModelStatus(check.normalized);
-      setModelStatus(mStatus);
-    } else {
-      setModelStatus(null);
-    }
+    const mStatus = res.ok ? await fetchModelStatus(check.normalized) : null;
     setTesting(false);
-    setTestResult(res);
+    onUpdateBackendStatus(res, mStatus);
   };
 
   return (

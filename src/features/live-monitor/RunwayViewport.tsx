@@ -10,7 +10,13 @@ import {
   X,
 } from 'lucide-react';
 import { RUNWAY_GEOMETRIES } from '../../data/seedData';
-import { buildStreamUrl } from '../../services/backendClient';
+import {
+  buildStreamUrl,
+  checkStreamAvailable,
+  detectImageWithBackend,
+  mapBackendClassToObjectClass,
+  postTelemetryIngest,
+} from '../../services/backendClient';
 import type { DetectorEngineStatus, VideoDetectorService } from '../../services/videoDetector';
 import type {
   ActiveTrack,
@@ -32,6 +38,7 @@ import {
   createEmptyTrackerState,
   matchDetectionsToTracks,
   type PolygonPoint,
+  type RawDetection,
   type TrackerState,
 } from '../../utils/cvTracker';
 import { formatUtcTime } from '../../utils/simulation';
@@ -147,6 +154,10 @@ export function RunwayViewport({
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoBuffering, setVideoBuffering] = useState(false);
   const [mjpegError, setMjpegError] = useState(false);
+  const [streamAvailable, setStreamAvailable] = useState(false);
+  const [streamCheckDetail, setStreamCheckDetail] = useState<string | null>(null);
+  const [backendSahi, setBackendSahi] = useState(false);
+  const [backendInferError, setBackendInferError] = useState<string | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -167,6 +178,13 @@ export function RunwayViewport({
   const lastVideoTimeRef = useRef<number>(0);
   const lastAutoCaptureAtRef = useRef<number>(0);
   const fpsWindowRef = useRef<number[]>([]);
+  const frameCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const backendSahiRef = useRef<boolean>(backendSahi);
+  backendSahiRef.current = backendSahi;
+  const backendUrlRef = useRef<string>(backendUrl);
+  backendUrlRef.current = backendUrl;
+  const operatingModeRef = useRef<OperatingMode>(operatingMode);
+  operatingModeRef.current = operatingMode;
   const runTokenRef = useRef<number>(0);
   const activeRunwayRef = useRef<RunwayId>(runway);
   activeRunwayRef.current = runway;
@@ -235,7 +253,28 @@ export function RunwayViewport({
 
   const activeVideoSrc = localVideoUrl;
   const streamUrl = useMemo(() => buildStreamUrl(backendUrl), [backendUrl]);
-  const showMjpeg = operatingMode === 'backend' && !localVideoUrl && !mjpegError && Boolean(streamUrl);
+  const showMjpeg =
+    operatingMode === 'backend' &&
+    !localVideoUrl &&
+    streamAvailable &&
+    !mjpegError &&
+    Boolean(streamUrl);
+
+  const probeBackendStream = useCallback(async (forceDirectProbe = false) => {
+    if (operatingMode !== 'backend' || localVideoUrl || !streamUrl) {
+      setStreamAvailable(false);
+      setStreamCheckDetail(null);
+      return;
+    }
+    const res = await checkStreamAvailable(backendUrl, runway, forceDirectProbe);
+    setStreamAvailable(res.available);
+    setStreamCheckDetail(res.available ? null : res.detail ?? null);
+    if (res.available) setMjpegError(false);
+  }, [operatingMode, localVideoUrl, streamUrl, backendUrl, runway]);
+
+  useEffect(() => {
+    void probeBackendStream();
+  }, [probeBackendStream]);
 
   // Revoke all per-runway object URLs and dispose TF.js VRAM on unmount
   useEffect(() => {
@@ -264,9 +303,14 @@ export function RunwayViewport({
     });
   }, [runway, activeVideoSrc, localVideoName, videoSize, duration, isPlaying, videoBuffering]);
 
-  // LAZY-LOAD TensorFlow.js & COCO-SSD only once a local video source is loaded
+  // LAZY-LOAD TensorFlow.js & COCO-SSD ONLY in browser mode; in backend mode use FastAPI YOLO11m ONNX
   useEffect(() => {
     if (!activeVideoSrc) return;
+    if (operatingMode === 'backend') {
+      setEngineStatus('backend_onnx');
+      setBackendInferError(null);
+      return;
+    }
     let active = true;
     setEngineStatus('initializing');
 
@@ -285,7 +329,7 @@ export function RunwayViewport({
     return () => {
       active = false;
     };
-  }, [activeVideoSrc, detectorSettings.modelBase]);
+  }, [activeVideoSrc, detectorSettings.modelBase, operatingMode]);
 
   const captureVideoFrameDataUrl = useCallback((): string | undefined => {
     const video = videoRef.current;
@@ -301,6 +345,29 @@ export function RunwayViewport({
     return canvas.toDataURL('image/jpeg', 0.82);
   }, []);
 
+  const captureVideoFrameBlob = useCallback(async (): Promise<Blob | null> => {
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+      return null;
+    }
+    const maxW = backendSahiRef.current ? 1280 : 960;
+    const scale = Math.min(1, maxW / video.videoWidth);
+    const w = Math.max(32, Math.round(video.videoWidth * scale));
+    const h = Math.max(32, Math.round(video.videoHeight * scale));
+    const canvas = frameCanvasRef.current ?? document.createElement('canvas');
+    frameCanvasRef.current = canvas;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, w, h);
+    return await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.85)
+    );
+  }, []);
+
   const resetTrackerOnly = useCallback(() => {
     runTokenRef.current += 1;
     trackerRef.current = createEmptyTrackerState();
@@ -308,15 +375,16 @@ export function RunwayViewport({
     lastVideoTimeRef.current = 0;
     isDetectingRef.current = false;
     setRiskLevel('CLEAR');
+    setBackendInferError(null);
   }, []);
 
   // Reset tracker & bump runToken on video or runway change (preserves persisted event history in App)
   useEffect(() => {
     resetTrackerOnly();
     setMarkers([]);
-  }, [activeVideoSrc, runway, resetTrackerOnly]);
+  }, [activeVideoSrc, runway, operatingMode, resetTrackerOnly]);
 
-  // Continuous REAL frame-by-frame detection & debounced RIMCAS risk analysis
+  // Continuous REAL frame-by-frame detection (Local TF.js COCO-SSD OR FastAPI YOLO11m ONNX)
   useEffect(() => {
     if (showMjpeg || !activeVideoSrc) return;
     let stopped = false;
@@ -326,11 +394,12 @@ export function RunwayViewport({
     const tick = async () => {
       if (stopped) return;
       const video = videoRef.current;
+      const isBackendMode = operatingModeRef.current === 'backend';
       const detector = detectorRef.current;
 
       if (
         video &&
-        detector &&
+        (isBackendMode || detector) &&
         !video.paused &&
         !video.ended &&
         !isDetectingRef.current &&
@@ -338,14 +407,15 @@ export function RunwayViewport({
         video.videoWidth > 0
       ) {
         const now = performance.now();
-        if (now - lastDetectAtRef.current >= 100) {
+        const minIntervalMs = isBackendMode ? 180 : 100;
+        if (now - lastDetectAtRef.current >= minIntervalMs) {
           isDetectingRef.current = true;
           const prevVideoT = lastVideoTimeRef.current;
           const curVideoT = video.currentTime;
 
           if (curVideoT + 0.5 < prevVideoT) {
             trackerRef.current = createEmptyTrackerState();
-            detector.resetMotionModel();
+            detector?.resetMotionModel();
             setMarkers([]);
           }
 
@@ -358,17 +428,51 @@ export function RunwayViewport({
 
           try {
             const curSettings = settingsRef.current;
-            const result = await detector.detect(video, curSettings);
+            let rawDetections: RawDetection[] = [];
+            let inferenceMs = 0;
+            let nextEngine: DetectorEngineStatus = 'backend_onnx';
+
+            if (isBackendMode) {
+              const frameBlob = await captureVideoFrameBlob();
+              if (!frameBlob) return;
+              const apiRes = await detectImageWithBackend(backendUrlRef.current, frameBlob, {
+                conf: curSettings.confidenceThreshold,
+                iou: curSettings.nmsIouThreshold,
+                sahi: backendSahiRef.current,
+                maxFodAreaPct: 25,
+              });
+              if (!apiRes.ok) {
+                if (!stopped && effectRunway === activeRunwayRef.current) {
+                  setBackendInferError(apiRes.error);
+                }
+                return;
+              }
+              if (!stopped) setBackendInferError(null);
+              inferenceMs = apiRes.data.latencyMs;
+              nextEngine = 'backend_onnx';
+              rawDetections = apiRes.data.detections.map((d) => ({
+                label: d.className,
+                objectClass: mapBackendClassToObjectClass(d.className),
+                confidence: d.confidence,
+                box: d.bboxPct,
+              }));
+            } else if (detector) {
+              const result = await detector.detect(video, curSettings);
+              rawDetections = result.detections;
+              inferenceMs = result.inferenceMs;
+              nextEngine = result.engine;
+            }
+
             // Guard against stale async inference results after runway/video switch
             if (
               !stopped &&
               effectRunway === activeRunwayRef.current &&
               effectToken === runTokenRef.current
             ) {
-              setEngineStatus(result.engine);
+              setEngineStatus(nextEngine);
               const matched = matchDetectionsToTracks(
                 trackerRef.current,
-                result.detections,
+                rawDetections,
                 dtSec,
                 effectRunway,
                 roiPercentPoints,
@@ -409,6 +513,8 @@ export function RunwayViewport({
                 setMarkers((prev) => [...prev, ...newMarkers].slice(-24));
               }
 
+              const frameSource = isBackendMode ? ('backend' as const) : ('local_cv' as const);
+
               // Automated evidence capture on confirmed INCURSION transition (10s cooldown)
               if (
                 matched.newIncursionTriggered &&
@@ -439,7 +545,7 @@ export function RunwayViewport({
                   confidence: primary?.confidence ?? 0.9,
                   snapshotVariant: 'day',
                   snapshotDataUrl: dataUrl,
-                  source: 'local_cv',
+                  source: frameSource,
                   calibrated: false,
                   bboxSnapshot: primary
                     ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
@@ -467,14 +573,14 @@ export function RunwayViewport({
                   confidence: primary?.confidence ?? 0.9,
                   imageUrl: dataUrl,
                   updatedAtUtc: nowUtc,
-                  source: 'local_cv',
+                  source: frameSource,
                   dedupeKey: `Incursion:${effectRunway} · Active ROI`,
                   lastTriggeredMs: Date.now(),
                   auditTrail: [
                     {
                       timestampUtc: nowUtc,
                       action: 'Alert created',
-                      note: `Auto-captured from local video (${formatVideoTime(curVideoT)})`,
+                      note: `Auto-captured from ${isBackendMode ? 'FastAPI ONNX' : 'local'} video (${formatVideoTime(curVideoT)})`,
                     },
                   ],
                 });
@@ -489,18 +595,36 @@ export function RunwayViewport({
 
               const taggedCompletions = matched.completions.map((c) => ({
                 ...c,
-                source: 'local_cv' as const,
+                source: frameSource,
                 calibrated: false,
               }));
 
+              const activeTracksForStore = matched.activeTracks.map((t) => ({
+                ...t,
+                calibrated: false,
+              }));
+
+              if (isBackendMode) {
+                void postTelemetryIngest(backendUrlRef.current, {
+                  runway: effectRunway,
+                  latencyMs: inferenceMs,
+                  fps: measuredFps,
+                  activeTracks: activeTracksForStore,
+                  lastRotSec: matched.completions[0]?.rotSec ?? null,
+                  risk: matched.risk,
+                  event: matched.events[0] ?? null,
+                  cameraOk: true,
+                });
+              }
+
               onDetectionUpdateRef.current({
                 runway: effectRunway,
-                tracks: matched.activeTracks.map((t) => ({ ...t, calibrated: false })),
-                inferenceMs: result.inferenceMs,
+                tracks: activeTracksForStore,
+                inferenceMs,
                 fps: measuredFps,
                 events: matched.events,
                 completions: taggedCompletions,
-                engine: result.engine,
+                engine: nextEngine,
                 risk: matched.risk,
                 heartbeatMs: Date.now(),
               });
@@ -521,11 +645,13 @@ export function RunwayViewport({
     showMjpeg,
     activeVideoSrc,
     runway,
+    operatingMode,
     roiPercentPoints,
     tripwireXPercent,
     tripwireLinePct,
     geom.headingDeg,
     captureVideoFrameDataUrl,
+    captureVideoFrameBlob,
     localVideoName,
   ]);
 
@@ -653,7 +779,7 @@ export function RunwayViewport({
       confidence: primary?.confidence ?? 1,
       snapshotVariant: 'day',
       snapshotDataUrl: dataUrl,
-      source: 'local_cv',
+      source: operatingMode === 'backend' ? 'backend' : 'local_cv',
       calibrated: false,
       bboxSnapshot: primary
         ? { x: primary.x, y: primary.y, w: primary.w, h: primary.h }
@@ -675,6 +801,8 @@ export function RunwayViewport({
   const engineLabel =
     showMjpeg && connectionState === 'connected'
       ? 'YOLO11m LIVE'
+      : engineStatus === 'backend_onnx'
+      ? 'YOLO11m ONNX'
       : engineStatus === 'coco_ssd_ready'
       ? 'COCO-SSD CV'
       : engineStatus === 'motion_fallback'
@@ -990,7 +1118,9 @@ export function RunwayViewport({
                           className={`absolute -top-5 sm:-top-6 left-0 flex items-center gap-1 sm:gap-1.5 rounded-t px-1.5 py-0.5 font-mono text-[9px] sm:text-[10px] font-medium tabular-nums whitespace-nowrap shadow-xs ${tagBgClass}`}
                         >
                           <span>{track.id}</span>
-                          <span className="hidden sm:inline opacity-85">{track.callsign}</span>
+                          <span className="hidden sm:inline opacity-85">
+                            {track.callsign !== track.id ? track.callsign : track.aircraftType}
+                          </span>
                           <span className="opacity-90">{Math.round(track.confidence * 100)}%</span>
                           {track.inRoi && !track.isAirborne && track.rotSec > 0 && (
                             <span className="hidden sm:inline border-l border-white/30 pl-1.5">
@@ -1027,10 +1157,21 @@ export function RunwayViewport({
                 <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-md border border-[#3B82F6]/40 bg-[#1E3A8A]/40 text-[#93C5FD]">
                   <Upload className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <p className="mt-3 text-sm font-semibold">Load any video to monitor {runway}</p>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
-                  Drag &amp; drop or select any MP4, WebM, MOV, M4V, or MKV clip. Real-time object tracking, ROT timing, and incursion alerts run locally on your footage.
+                <p className="mt-3 text-sm font-semibold">
+                  {operatingMode === 'backend'
+                    ? `FastAPI + YOLO11m ready for ${runway}`
+                    : `Load any video to monitor ${runway}`}
                 </p>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                  {operatingMode === 'backend'
+                    ? 'Drag & drop or upload any MP4, WebM, MOV, or MKV clip to run your trained YOLO11m ONNX detector frame-by-frame via FastAPI.'
+                    : 'Drag & drop or select any MP4, WebM, MOV, M4V, or MKV clip. Real-time object tracking, ROT timing, and incursion alerts run locally on your footage.'}
+                </p>
+                {operatingMode === 'backend' && streamCheckDetail && (
+                  <p className="mt-2 rounded border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-[10px] text-slate-300">
+                    RTSP Stream: {streamCheckDetail}
+                  </p>
+                )}
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
@@ -1038,8 +1179,18 @@ export function RunwayViewport({
                     className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    Upload Video
+                    {operatingMode === 'backend' ? 'Upload Video for YOLO11m' : 'Upload Video'}
                   </button>
+                  {operatingMode === 'backend' && (
+                    <button
+                      type="button"
+                      onClick={() => void probeBackendStream(true)}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry RTSP Stream
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1087,6 +1238,21 @@ export function RunwayViewport({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {operatingMode === 'backend' && activeVideoSrc && !showMjpeg && (
+              <button
+                type="button"
+                onClick={() => setBackendSahi((v) => !v)}
+                aria-pressed={backendSahi}
+                title="Toggle SAHI overlapping 640px tiling on FastAPI YOLO11m (higher recall on small/distant objects, slower on CPU)"
+                className={`inline-flex items-center gap-1 rounded px-2 py-1 font-mono text-[10px] font-medium backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap ${
+                  backendSahi
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-slate-950/75 text-slate-200 hover:bg-slate-900'
+                }`}
+              >
+                SAHI: {backendSahi ? 'ON' : 'OFF'}
+              </button>
+            )}
             {activeVideoSrc && !showMjpeg && (
               <button
                 type="button"
@@ -1147,6 +1313,19 @@ export function RunwayViewport({
               className="rounded border border-slate-600 px-2 py-0.5 font-medium hover:bg-slate-800 whitespace-nowrap cursor-pointer"
             >
               Reset ROI
+            </button>
+          </div>
+        )}
+
+        {operatingMode === 'backend' && backendInferError && activeVideoSrc && !showMjpeg && (
+          <div className="absolute inset-x-3 bottom-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FDE68A]/70 bg-slate-950/90 px-3 py-2 text-[11px] text-[#FCD34D] backdrop-blur-xs">
+            <span>FastAPI inference paused: {backendInferError} ({backendUrl})</span>
+            <button
+              type="button"
+              onClick={onSwitchToSimulation}
+              className="rounded border border-slate-600 px-2 py-0.5 font-medium text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              Switch to Local Video CV
             </button>
           </div>
         )}

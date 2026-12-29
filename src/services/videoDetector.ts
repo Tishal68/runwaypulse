@@ -11,6 +11,7 @@ export type DetectorEngineStatus =
   | 'initializing'
   | 'coco_ssd_ready'
   | 'motion_fallback'
+  | 'backend_onnx'
   | 'error';
 
 const RELEVANT_CLASSES: Record<string, ObjectClass> = {

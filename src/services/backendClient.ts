@@ -2,6 +2,7 @@ import type {
   ConnectionTestResult,
   FlightRecord,
   HazardAlert,
+  ObjectClass,
 } from '../types/aviation';
 import {
   validateBackendUrl,
@@ -225,6 +226,7 @@ export interface BackendImageDetection {
 export interface BackendDetectImageResponse {
   detections: BackendImageDetection[];
   count: number;
+  filteredLargeFodCount?: number;
   latencyMs: number;
   imageWidth: number;
   imageHeight: number;
@@ -235,10 +237,85 @@ export interface BackendDetectImageResponse {
   source: string;
 }
 
+export function mapBackendClassToObjectClass(clsName: string): ObjectClass {
+  switch (clsName) {
+    case 'aircraft_surface':
+    case 'aircraft_airborne':
+    case 'airplane':
+      return 'aircraft';
+    case 'ground_vehicle':
+    case 'vehicle':
+    case 'truck':
+    case 'car':
+      return 'vehicle';
+    case 'person':
+    case 'worker':
+      return 'person';
+    case 'wildlife_bird':
+    case 'bird':
+      return 'wildlife';
+    case 'fod_debris':
+    default:
+      return 'motion';
+  }
+}
+
+export async function checkStreamAvailable(
+  baseUrl: string,
+  runwayId?: string,
+  forceStreamProbe = false
+): Promise<{ available: boolean; detail?: string }> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return { available: false, detail: 'Invalid backend URL.' };
+
+  if (!forceStreamProbe) {
+    try {
+      const readyRes = await fetchWithTimeout(`${normalized}/api/ready`, 2500);
+      if (readyRes.ok) {
+        const readyJson = (await readyRes.json()) as { streamAttached?: boolean };
+        if (readyJson.streamAttached === false) {
+          return {
+            available: false,
+            detail: 'No hardware RTSP camera worker attached. Upload a video clip below to run live FastAPI YOLO11m.',
+          };
+        }
+      }
+    } catch {
+      return { available: false, detail: 'Unable to reach FastAPI /api/ready.' };
+    }
+  }
+
+  const suffix = runwayId ? `/${encodeURIComponent(runwayId)}` : '';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const res = await fetch(`${normalized}/api/stream${suffix}`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (res.ok) {
+      controller.abort(); // Do not buffer infinite MJPEG body in probe
+      return { available: true };
+    }
+    let detail: string | undefined;
+    try {
+      const body = (await res.json()) as { detail?: string };
+      detail = body.detail;
+    } catch {
+      detail = `HTTP ${res.status}`;
+    }
+    return { available: false, detail };
+  } catch {
+    return { available: false, detail: 'Unable to reach /api/stream.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function detectImageWithBackend(
   baseUrl: string,
-  file: File,
-  opts?: { conf?: number; iou?: number; sahi?: boolean }
+  file: Blob | File,
+  opts?: { conf?: number; iou?: number; sahi?: boolean; maxFodAreaPct?: number }
 ): Promise<{ ok: true; data: BackendDetectImageResponse } | { ok: false; error: string }> {
   const { valid, normalized } = validateBackendUrl(baseUrl);
   if (!valid) return { ok: false, error: 'Invalid backend URL.' };
@@ -246,8 +323,12 @@ export async function detectImageWithBackend(
   if (opts?.conf !== undefined) params.set('conf', String(opts.conf));
   if (opts?.iou !== undefined) params.set('iou', String(opts.iou));
   if (opts?.sahi !== undefined) params.set('sahi', String(opts.sahi));
+  if (opts?.maxFodAreaPct !== undefined) {
+    params.set('max_fod_area_pct', String(opts.maxFodAreaPct));
+  }
   const form = new FormData();
-  form.append('file', file);
+  const filename = file instanceof File && file.name ? file.name : 'frame.jpg';
+  form.append('file', file, filename);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
@@ -265,5 +346,119 @@ export async function detectImageWithBackend(
     return { ok: false, error: 'Unable to reach /api/detect/image.' };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function postTelemetryIngest(
+  baseUrl: string,
+  payload: Record<string, unknown>
+): Promise<boolean> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return false;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const res = await fetch(`${normalized}/api/telemetry/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      return res.ok;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export async function createBackendFlight(
+  baseUrl: string,
+  record: FlightRecord
+): Promise<boolean> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return false;
+  try {
+    const res = await fetch(`${normalized}/api/flights`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: record.id,
+        timestampUtc: record.timestampUtc,
+        trackId: record.trackId,
+        callsign: record.callsign,
+        aircraftType: record.aircraftType,
+        runway: record.runway,
+        operation: record.operation,
+        touchdownQuality: record.touchdownQuality,
+        rotSec: record.rotSec,
+        status: record.status,
+        maxSpeedKt: record.maxSpeedKt,
+        tdzOffsetM: record.tdzOffsetM,
+        exitTaxiway: record.exitTaxiway,
+        confidence: record.confidence,
+        source: 'backend',
+        calibrated: Boolean(record.calibrated),
+        bboxSnapshot: record.bboxSnapshot,
+        timeline: record.timeline,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function createBackendAlert(
+  baseUrl: string,
+  alert: HazardAlert
+): Promise<boolean> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return false;
+  try {
+    const res = await fetch(`${normalized}/api/alerts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: alert.id,
+        timestampUtc: alert.timestampUtc,
+        category: alert.category,
+        title: alert.title,
+        description: alert.description,
+        severity: alert.severity,
+        sector: alert.sector,
+        coordinates: alert.coordinates,
+        confidence: alert.confidence,
+        source: 'backend',
+        dedupeKey: alert.dedupeKey,
+      }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function transitionBackendAlertStatus(
+  baseUrl: string,
+  alertId: string,
+  req: { nextStatus: string; note?: string; confirmReopen?: boolean }
+): Promise<boolean> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return false;
+  try {
+    const res = await fetch(
+      `${normalized}/api/alerts/${encodeURIComponent(alertId)}/status`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
   }
 }

@@ -112,6 +112,16 @@ test('deriveMonitoringState covers backend connection and staleness states', () 
     deriveMonitoringState({
       ...base,
       connectionState: 'connected',
+      hasVideoSource: true,
+      videoPaused: true,
+      lastUpdatedMs: 18500,
+    }),
+    'PAUSED'
+  );
+  assert.equal(
+    deriveMonitoringState({
+      ...base,
+      connectionState: 'connected',
       lastUpdatedMs: 20000 - STALE_THRESHOLD_MS - 500,
     }),
     'STALE'

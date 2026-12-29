@@ -119,3 +119,24 @@ def test_oversized_fod_filter_drops_full_frame_false_positive(monkeypatch):
     assert res.filtered_large_fod_count == 1
     classes = [d["className"] for d in res.detections]
     assert classes == ["aircraft_surface", "fod_debris"]
+
+
+def test_ensure_model_downloaded_requires_https(tmp_path):
+    from app.cv.onnx_detector import ensure_model_downloaded
+
+    missing = tmp_path / "missing.onnx"
+    with pytest.raises(ValueError, match="https://"):
+        ensure_model_downloaded("http://example.com/model.onnx", str(missing))
+
+
+def test_cors_allows_ai_studio_origin():
+    client = TestClient(app)
+    resp = client.options(
+        "/health",
+        headers={
+            "Origin": "https://runwaypulse.ai.studio",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "https://runwaypulse.ai.studio"

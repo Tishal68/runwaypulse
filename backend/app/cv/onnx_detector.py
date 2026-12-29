@@ -152,6 +152,33 @@ def resolve_model_path(configured_path: str) -> Path | None:
     return None
 
 
+def ensure_model_downloaded(model_url: str, target_path: str = "") -> Path | None:
+    """Download ONNX weights from an HTTPS URL in cloud deploys if not present locally."""
+    url = model_url.strip()
+    if not url:
+        return resolve_model_path(target_path)
+    existing = resolve_model_path(target_path)
+    if existing is not None:
+        return existing
+    if not url.startswith("https://"):
+        raise ValueError("MODEL_URL must use https://")
+
+    import httpx
+
+    repo_root = Path(__file__).resolve().parents[3]
+    dest = Path(target_path) if target_path else (repo_root / "ml" / "weights" / "best.onnx")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".onnx.tmp")
+    with httpx.stream("GET", url, follow_redirects=True, timeout=120.0) as resp:
+        resp.raise_for_status()
+        with tmp.open("wb") as fh:
+            for chunk in resp.iter_bytes():
+                if chunk:
+                    fh.write(chunk)
+    tmp.replace(dest)
+    return dest
+
+
 class OnnxYoloDetector:
     """Lazy-loading, thread-safe ONNX Runtime detector for YOLO11m weights."""
 

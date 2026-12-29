@@ -81,6 +81,20 @@ function readOperatingMode(): OperatingMode {
   }
 }
 
+function getDefaultBackendUrl(): string {
+  const envUrl = import.meta.env.VITE_DEFAULT_BACKEND_URL;
+  if (typeof envUrl === 'string' && envUrl.trim()) {
+    return envUrl.trim();
+  }
+  if (
+    typeof window !== 'undefined' &&
+    import.meta.env.VITE_SAME_ORIGIN_BACKEND === 'true'
+  ) {
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:8000';
+}
+
 function readBool(key: string, fallback: boolean): boolean {
   try {
     const val = localStorage.getItem(key);
@@ -118,7 +132,7 @@ export default function App() {
 
   const [operatingMode, setOperatingMode] = useState<OperatingMode>(() => readOperatingMode());
   const [backendUrl, setBackendUrl] = useState<string>(() =>
-    readString(STORAGE_KEYS.backendUrl, 'http://127.0.0.1:8000')
+    readString(STORAGE_KEYS.backendUrl, getDefaultBackendUrl())
   );
   const [backendTestResult, setBackendTestResult] = useState<ConnectionTestResult | null>(null);
   const [backendModelStatus, setBackendModelStatus] = useState<BackendModelStatus | null>(null);

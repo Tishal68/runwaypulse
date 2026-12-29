@@ -61,9 +61,13 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VITE_SAME_ORIGIN_BACKEND: "true"
     restart: unless-stopped
     depends_on:
       - backend
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "8080:80"
 

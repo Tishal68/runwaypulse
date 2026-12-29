@@ -15,8 +15,14 @@ class Settings(BaseSettings):
     # Database: SQLite by default for zero-Docker dev; PostgreSQL+TimescaleDB in Docker Compose
     database_url: str = "sqlite:///./backend/runwaypulse.db"
 
-    # CORS allowlist (comma-separated origins)
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:4173,http://127.0.0.1:4173,http://localhost:5173,http://127.0.0.1:5173"
+    # CORS allowlist (comma-separated origins) + optional regex (e.g., https://.*\.vercel\.app)
+    cors_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:4173,http://127.0.0.1:4173,"
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "https://runwaypulse.ai.studio"
+    )
+    cors_origin_regex: str = ""
 
     # Optional API key guarding mutating endpoints (leave empty for local dev)
     api_key: str = ""
@@ -35,11 +41,16 @@ class Settings(BaseSettings):
     # Uploads
     max_upload_mb: int = 250
 
-    # Optional CV model / SAHI settings
+    # Optional CV model / SAHI settings (set MODEL_URL to auto-download ONNX weights in cloud deploys)
     model_path: str = ""
+    model_url: str = ""
     enable_sahi: bool = True
     sahi_slice_size: int = 640
     sahi_overlap: float = 0.2
+
+    # Serve built Vite SPA from ../dist when present (for unified single-container cloud deploys)
+    serve_frontend: bool = False
+    frontend_dist_dir: str = ""
 
     # Optional ADS-B enrichment: disabled | dump1090 | opensky
     adsb_mode: str = "disabled"

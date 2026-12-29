@@ -10,14 +10,15 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import desc, text
 from sqlalchemy.orm import Session
 
 from .adsb import fetch_nearby_adsb
 from .config import settings
 from .cv.homography import solve_homography
-from .cv.onnx_detector import OnnxYoloDetector, resolve_model_path
+from .cv.onnx_detector import OnnxYoloDetector, ensure_model_downloaded, resolve_model_path
 from .database import SessionLocal, engine, get_db, init_db
 from .metrics import metrics
 from .models import (
@@ -164,6 +165,11 @@ def linear_percentile(values: list[float], p: float) -> float | None:
 async def lifespan(_: FastAPI):
     init_db()
     storage.ensure_bucket()
+    if settings.model_url:
+        try:
+            ensure_model_downloaded(settings.model_url, settings.model_path)
+        except Exception as exc:  # pragma: no cover - non-fatal startup log
+            print(f"[RunwayPulse] Warning: MODEL_URL download skipped ({exc})")
     with SessionLocal() as db:
         ensure_default_runways(db)
         if settings.seed_demo_data:
@@ -176,6 +182,7 @@ app = FastAPI(title=settings.app_name, version=settings.app_version, lifespan=li
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex or None,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -781,3 +788,30 @@ async def ws_telemetry_runway(ws: WebSocket, runway_id: str) -> None:
                 await ws.send_text("pong")
     except WebSocketDisconnect:
         await hub.disconnect(runway_id, ws)
+
+
+def _resolve_frontend_dist() -> Path | None:
+    if not settings.serve_frontend and not settings.frontend_dist_dir:
+        return None
+    if settings.frontend_dist_dir:
+        cand = Path(settings.frontend_dist_dir)
+        return cand if (cand / "index.html").is_file() else None
+    repo_dist = Path(__file__).resolve().parents[2] / "dist"
+    return repo_dist if (repo_dist / "index.html").is_file() else None
+
+
+_DIST_DIR = _resolve_frontend_dist()
+if _DIST_DIR is not None:
+    _ASSETS_DIR = _DIST_DIR / "assets"
+    if _ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="frontend_assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa_fallback(full_path: str) -> Response:
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found.")
+        candidate = (_DIST_DIR / full_path).resolve()
+        dist_root = _DIST_DIR.resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(dist_root):
+            return FileResponse(candidate)
+        return FileResponse(dist_root / "index.html")

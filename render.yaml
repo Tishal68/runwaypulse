@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: runwaypulse
+    runtime: docker
+    dockerfilePath: ./Dockerfile.fullstack
+    plan: starter
+    healthCheckPath: /health
+    envVars:
+      - key: SERVE_FRONTEND
+        value: "true"
+      - key: FRONTEND_DIST_DIR
+        value: "/app/dist"
+      - key: DATABASE_URL
+        value: "sqlite:////tmp/runwaypulse.db"
+      - key: ENABLE_SAHI
+        value: "true"
+      # Optional: paste a direct HTTPS link to your trained best.onnx (e.g. GitHub Release / HF Hub)
+      - key: MODEL_URL
+        sync: false
+      - key: API_KEY
+        sync: false

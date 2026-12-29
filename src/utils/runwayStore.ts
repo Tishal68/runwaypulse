@@ -74,7 +74,16 @@ export function appendRunwayEvents(
   cap = MAX_EVENTS_BUFFER
 ): { events: LiveEvent[]; truncated: boolean } {
   if (incoming.length === 0) return { events: existing, truncated: alreadyTruncated };
-  const combined = [...incoming, ...existing];
+  const existingIds = new Set(existing.map((e) => e.id));
+  const uniqueIncoming: LiveEvent[] = [];
+  for (const ev of incoming) {
+    if (!existingIds.has(ev.id)) {
+      existingIds.add(ev.id);
+      uniqueIncoming.push(ev);
+    }
+  }
+  if (uniqueIncoming.length === 0) return { events: existing, truncated: alreadyTruncated };
+  const combined = [...uniqueIncoming, ...existing];
   if (combined.length > cap) {
     return { events: combined.slice(0, cap), truncated: true };
   }

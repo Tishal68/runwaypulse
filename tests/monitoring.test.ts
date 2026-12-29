@@ -237,7 +237,7 @@ test('per-runway store isolates RWY 27L and RWY 09R state cleanly', () => {
 test('appendRunwayEvents and appendFlightRecords enforce ring-buffer truncation flags', () => {
   const eventsRes = appendRunwayEvents(
     [makeEvent('e0'), makeEvent('e1')],
-    [makeEvent('e2'), makeEvent('e3')],
+    [makeEvent('e1'), makeEvent('e2'), makeEvent('e3')],
     false,
     3
   );

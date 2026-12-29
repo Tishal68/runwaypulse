@@ -710,6 +710,20 @@ export default function App() {
                   onResetSimulation={handleResetSimulation}
                   detectorSettings={detectorSettings}
                   onUpdateDetectorSettings={setDetectorSettings}
+                  diagnosticSnapshot={{
+                    activeRunway,
+                    operatingMode,
+                    monitoringState,
+                    backendUrl,
+                    latencyMs: activeState.latencyMs,
+                    fps: activeState.fps,
+                    utcClock,
+                    buffers: {
+                      events: activeState.events.length,
+                      flights: flights.length,
+                      alerts: alerts.length,
+                    },
+                  }}
                 />
               )}
             </ErrorBoundary>

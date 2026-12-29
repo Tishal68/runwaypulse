@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  HelpCircle,
+  Maximize2,
+  Minimize2,
   Move,
   Pause,
   Play,
@@ -42,6 +45,7 @@ import {
   type TrackerState,
 } from '../../utils/cvTracker';
 import { formatUtcTime } from '../../utils/simulation';
+import { EMPTY_RISK } from '../../utils/runwayStore';
 import { safeParseJson, validateRunwayCalibration } from '../../utils/validators';
 
 interface RunwayViewportProps {
@@ -72,6 +76,8 @@ interface RunwayViewportProps {
   }) => void;
   onSnapshotCaptured: (record: FlightRecord) => void;
   onAutoIncursionAlert: (alert: HazardAlert) => void;
+  selectedTrackId?: string | null;
+  onSelectTrack?: (trackId: string | null) => void;
 }
 
 const VIEW_W = 1000;
@@ -125,6 +131,8 @@ export function RunwayViewport({
   onVideoStatusChange,
   onSnapshotCaptured,
   onAutoIncursionAlert,
+  selectedTrackId = null,
+  onSelectTrack,
 }: RunwayViewportProps) {
   const geom = RUNWAY_GEOMETRIES[runway];
 
@@ -158,6 +166,10 @@ export function RunwayViewport({
   const [streamCheckDetail, setStreamCheckDetail] = useState<string | null>(null);
   const [backendSahi, setBackendSahi] = useState(false);
   const [backendInferError, setBackendInferError] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+
+  const viewportContainerRef = useRef<HTMLDivElement>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -717,6 +729,17 @@ export function RunwayViewport({
     setDuration(0);
     setMarkers([]);
     resetTrackerOnly();
+    onSelectTrack?.(null);
+    onDetectionUpdateRef.current({
+      runway,
+      tracks: [],
+      inferenceMs: 0,
+      fps: 0,
+      events: [],
+      completions: [],
+      engine: operatingMode === 'backend' ? 'backend_onnx' : 'initializing',
+      risk: EMPTY_RISK,
+    });
   };
 
   const togglePlay = () => {
@@ -809,12 +832,64 @@ export function RunwayViewport({
       ? 'MOTION CV'
       : 'LOADING CV...';
 
-  // Filter out noisy tiny generic motion specks in visual display unless confirmed
+  // Fullscreen & keyboard shortcuts (Space, Left/Right, S, R, ?) when monitoring a video
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(document.fullscreenElement === viewportContainerRef.current);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = viewportContainerRef.current;
+    if (!el) return;
+    if (document.fullscreenElement === el) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {});
+    }
+  }, []);
+
   const visibleTracks = tracks.filter((t) => t.objectClass !== 'motion');
+  const pinnedTrack = selectedTrackId
+    ? visibleTracks.find((t) => t.id === selectedTrackId) ?? null
+    : null;
 
   return (
     <div className="space-y-2.5">
       <div
+        ref={viewportContainerRef}
+        tabIndex={0}
+        onKeyDown={(e) => {
+          const target = e.target as HTMLElement | null;
+          if (
+            target &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.tagName === 'SELECT')
+          ) {
+            return;
+          }
+          if (!activeVideoSrc) return;
+          if (e.key === ' ') {
+            e.preventDefault();
+            togglePlay();
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            handleSeek(Math.max(0, currentTime - 2));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            handleSeek(Math.min(duration || currentTime + 2, currentTime + 2));
+          } else if (e.key === 's' || e.key === 'S') {
+            e.preventDefault();
+            captureManualSnapshot();
+          } else if (e.key === 'r' || e.key === 'R') {
+            e.preventDefault();
+            setEditingRoi((v) => !v);
+          } else if (e.key === '?') {
+            e.preventDefault();
+            setShowShortcuts((v) => !v);
+          }
+        }}
         data-testid="runway-viewport"
         onDragOver={(e) => {
           e.preventDefault();
@@ -826,7 +901,9 @@ export function RunwayViewport({
           setIsDraggingFile(false);
           loadVideoFile(e.dataTransfer.files?.[0]);
         }}
-        className={`relative aspect-[16/9] w-full overflow-hidden rounded-lg border bg-[#020617] ${
+        className={`relative w-full overflow-hidden rounded-lg border bg-[#020617] ${
+          !activeVideoSrc && !showMjpeg ? 'min-h-[300px] sm:min-h-0 aspect-[16/9]' : 'aspect-[16/9]'
+        } ${
           riskLevel === 'INCURSION'
             ? 'border-[#DC2626]'
             : riskLevel === 'CAUTION'
@@ -1103,16 +1180,31 @@ export function RunwayViewport({
                       ? 'bg-[#2563EB] text-white'
                       : 'bg-[#059669] text-white';
 
+                    const isSelected = selectedTrackId === track.id;
                     return (
                       <div
                         key={`bbox-${track.id}`}
+                        role="button"
+                        tabIndex={editingRoi ? -1 : 0}
+                        aria-label={`Inspect track ${track.id}`}
+                        onClick={() => {
+                          if (!editingRoi) onSelectTrack?.(isSelected ? null : track.id);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!editingRoi && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            onSelectTrack?.(isSelected ? null : track.id);
+                          }
+                        }}
                         style={{
                           left: `${track.x}%`,
                           top: `${track.y}%`,
                           width: `${track.w}%`,
                           height: `${track.h}%`,
                         }}
-                        className={`absolute border-[2px] transition-all duration-150 ${borderClass}`}
+                        className={`pointer-events-auto cursor-pointer absolute border-[2px] transition-all duration-150 ${borderClass} ${
+                          isSelected ? 'ring-2 ring-white/90 shadow-lg' : ''
+                        }`}
                       >
                         <div
                           className={`absolute -top-5 sm:-top-6 left-0 flex items-center gap-1 sm:gap-1.5 rounded-t px-1.5 py-0.5 font-mono text-[9px] sm:text-[10px] font-medium tabular-nums whitespace-nowrap shadow-xs ${tagBgClass}`}
@@ -1152,31 +1244,31 @@ export function RunwayViewport({
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover opacity-35"
             />
-            <div className="absolute inset-0 flex items-center justify-center p-4">
-              <div className="max-w-md rounded-lg border border-slate-700/90 bg-slate-950/85 px-6 py-5 text-center text-white backdrop-blur-xs">
-                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-md border border-[#3B82F6]/40 bg-[#1E3A8A]/40 text-[#93C5FD]">
+            <div className="absolute inset-0 flex items-center justify-center px-3 pt-12 pb-3 sm:p-4">
+              <div className="max-w-md rounded-lg border border-slate-700/90 bg-slate-950/88 px-4 py-3.5 sm:px-6 sm:py-5 text-center text-white backdrop-blur-xs">
+                <div className="mx-auto hidden sm:flex h-10 w-10 items-center justify-center rounded-md border border-[#3B82F6]/40 bg-[#1E3A8A]/40 text-[#93C5FD]">
                   <Upload className="h-5 w-5" aria-hidden="true" />
                 </div>
-                <p className="mt-3 text-sm font-semibold">
+                <p className="sm:mt-3 text-[13px] sm:text-sm font-semibold">
                   {operatingMode === 'backend'
                     ? `FastAPI + YOLO11m ready for ${runway}`
                     : `Load any video to monitor ${runway}`}
                 </p>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
+                <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs leading-relaxed text-slate-300">
                   {operatingMode === 'backend'
-                    ? 'Drag & drop or upload any MP4, WebM, MOV, or MKV clip to run your trained YOLO11m ONNX detector frame-by-frame via FastAPI.'
-                    : 'Drag & drop or select any MP4, WebM, MOV, M4V, or MKV clip. Real-time object tracking, ROT timing, and incursion alerts run locally on your footage.'}
+                    ? 'Drag & drop or upload an MP4, WebM, MOV, or MKV clip for live YOLO11m ONNX detection.'
+                    : 'Drag & drop or select an MP4, WebM, MOV, M4V, or MKV clip. Tracking & ROT run locally.'}
                 </p>
                 {operatingMode === 'backend' && streamCheckDetail && (
-                  <p className="mt-2 rounded border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-[10px] text-slate-300">
+                  <p className="mt-2 hidden sm:block rounded border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-[10px] text-slate-300">
                     RTSP Stream: {streamCheckDetail}
                   </p>
                 )}
-                <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <div className="mt-3 sm:mt-4 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-3.5 py-1.5 sm:px-4 sm:py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     {operatingMode === 'backend' ? 'Upload Video for YOLO11m' : 'Upload Video'}
@@ -1185,7 +1277,7 @@ export function RunwayViewport({
                     <button
                       type="button"
                       onClick={() => void probeBackendStream(true)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-1.5 sm:py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       Retry RTSP Stream
@@ -1292,7 +1384,7 @@ export function RunwayViewport({
               <button
                 type="button"
                 onClick={captureManualSnapshot}
-                title="Save frame snapshot to Flight Archive"
+                title="Save frame snapshot (S)"
                 aria-label="Capture snapshot"
                 className="inline-flex items-center gap-1.5 rounded bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap"
               >
@@ -1300,8 +1392,96 @@ export function RunwayViewport({
                 <span className="hidden sm:inline">Snapshot</span>
               </button>
             )}
+            {activeVideoSrc && (
+              <button
+                type="button"
+                onClick={() => setShowShortcuts((v) => !v)}
+                aria-label="Keyboard shortcuts"
+                aria-pressed={showShortcuts}
+                title="Keyboard shortcuts (?)"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded backdrop-blur-[2px] transition-colors cursor-pointer ${
+                  showShortcuts
+                    ? 'bg-[#2563EB] text-white'
+                    : 'bg-slate-950/75 text-white hover:bg-slate-900'
+                }`}
+              >
+                <HelpCircle className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
+              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
+              className="inline-flex h-7 w-7 items-center justify-center rounded bg-slate-950/75 text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
         </div>
+
+        {/* Keyboard shortcuts overlay */}
+        {showShortcuts && activeVideoSrc && (
+          <div className="absolute right-3 top-12 z-30 w-56 rounded-md border border-slate-700 bg-slate-950/92 p-3 text-[11px] text-slate-200 shadow-xl backdrop-blur-xs">
+            <div className="mb-1.5 flex items-center justify-between font-semibold text-white">
+              <span>Viewport Shortcuts</span>
+              <button
+                type="button"
+                onClick={() => setShowShortcuts(false)}
+                aria-label="Close shortcuts"
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <dl className="space-y-1 font-mono text-[10px] tabular-nums">
+              <div className="flex justify-between">
+                <dt className="text-slate-400">Play / Pause</dt>
+                <dd className="text-white">Space</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-400">Seek ±2s</dt>
+                <dd className="text-white">← / →</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-400">Snapshot</dt>
+                <dd className="text-white">S</dd>
+              </div>
+              <div className="flex justify-between">
+                <dt className="text-slate-400">Edit ROI</dt>
+                <dd className="text-white">R</dd>
+              </div>
+            </dl>
+          </div>
+        )}
+
+        {/* Pinned Target Inspector Card */}
+        {pinnedTrack && !editingRoi && (
+          <div className="absolute left-3 bottom-3 z-20 flex flex-wrap items-center gap-3 rounded-md border border-[#3B82F6]/60 bg-slate-950/90 px-3 py-2 font-mono text-[11px] text-slate-100 shadow-lg backdrop-blur-xs tabular-nums">
+            <div>
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <span>{pinnedTrack.id}</span>
+                <span className="text-[#93C5FD]">{pinnedTrack.aircraftType}</span>
+                <span>{Math.round(pinnedTrack.confidence * 100)}%</span>
+              </div>
+              <div className="mt-0.5 text-[10px] text-slate-300">
+                {pinnedTrack.phase} · ROT {pinnedTrack.rotSec.toFixed(1)}s · Box ({pinnedTrack.x.toFixed(0)}%, {pinnedTrack.y.toFixed(0)}%)
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectTrack?.(null)}
+              aria-label="Unpin target inspector"
+              className="rounded border border-slate-700 p-1 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
 
         {/* ROI calibration hint banner */}
         {editingRoi && (

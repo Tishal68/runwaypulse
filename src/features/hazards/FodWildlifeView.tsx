@@ -64,6 +64,13 @@ export function FodWildlifeView({ alerts, onTransitionAlert }: FodWildlifeViewPr
   const dispatchedCount = alerts.filter((a) => a.status === 'Dispatched').length;
   const resolvedCount = alerts.filter((a) => a.status === 'Resolved').length;
 
+  const TRIAGE_STEPS: Array<{ key: AlertStatus; short: string }> = [
+    { key: 'Open', short: 'Open' },
+    { key: 'Acknowledged', short: 'Ack' },
+    { key: 'Dispatched', short: 'Dispatch' },
+    { key: 'Resolved', short: 'Resolved' },
+  ];
+
   const submitResolve = (id: string) => {
     const res = onTransitionAlert(id, 'Resolved', { note: resolveNote });
     if (!res.ok) {
@@ -242,6 +249,38 @@ export function FodWildlifeView({ alerts, onTransitionAlert }: FodWildlifeViewPr
                   {alert.sizeCm && <span>Est. {alert.sizeCm}</span>}
                   {alert.countLabel && <span>{alert.countLabel}</span>}
                   {alert.dedupeKey && <span className="text-[#94A3B8]">30s dedupe</span>}
+                </div>
+
+                {/* Compact 4-stage workflow stepper */}
+                <div className="mt-3.5 grid grid-cols-4 gap-1" aria-label="Triage progress">
+                  {TRIAGE_STEPS.map((step, idx) => {
+                    const currentIdx = TRIAGE_STEPS.findIndex((s) => s.key === alert.status);
+                    const reached = idx <= currentIdx;
+                    const isResolved = alert.status === 'Resolved';
+                    const barColor = !reached
+                      ? 'bg-[#E2E8F0] dark:bg-[#1E293B]'
+                      : isResolved
+                      ? 'bg-[#059669]'
+                      : idx === 2
+                      ? 'bg-[#D97706]'
+                      : idx === 0
+                      ? 'bg-[#DC2626]'
+                      : 'bg-[#2563EB]';
+                    return (
+                      <div key={step.key}>
+                        <div className={`h-1 w-full rounded-full transition-colors ${barColor}`} />
+                        <div
+                          className={`mt-1 font-mono text-[9.5px] ${
+                            reached
+                              ? 'font-semibold text-[#0F172A] dark:text-[#E2E8F0]'
+                              : 'text-[#94A3B8] dark:text-[#64748B]'
+                          }`}
+                        >
+                          {step.short}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {/* Inline resolution note prompt */}

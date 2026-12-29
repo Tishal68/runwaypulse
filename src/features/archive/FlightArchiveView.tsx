@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Copy, Download, Search, X } from 'lucide-react';
 import { RUNWAY_DAY_IMAGE, RUNWAY_NIGHT_IMAGE } from '../../data/seedData';
 import type { FlightFilter, FlightRecord } from '../../types/aviation';
 import { flightsToCsv } from '../../utils/cvTracker';
@@ -36,6 +36,28 @@ export function FlightArchiveView({
   const [activeFilter, setActiveFilter] = useState<FlightFilter>('All');
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<FlightRecord | null>(null);
+  const [copiedMode, setCopiedMode] = useState<'json' | 'csv' | null>(null);
+
+  useEffect(() => {
+    if (!selected) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelected(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selected]);
+
+  const handleCopyRecord = (mode: 'json' | 'csv') => {
+    if (!selected || !navigator.clipboard) return;
+    const text =
+      mode === 'json'
+        ? JSON.stringify(selected, null, 2)
+        : flightsToCsv([selected]);
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopiedMode(mode);
+      window.setTimeout(() => setCopiedMode(null), 1600);
+    }).catch(() => {});
+  };
 
   const filtered = useMemo(
     () => filterFlights(flights, query, activeFilter),
@@ -388,8 +410,19 @@ export function FlightArchiveView({
                 </div>
                 <div>
                   <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">ROT Duration</div>
-                  <div className="mt-0.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    {selected.rotSec.toFixed(1)} sec
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
+                    <span>{selected.rotSec.toFixed(1)} sec</span>
+                    {selected.rotSec > 0 && selected.operation !== 'Incursion' && (
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                          selected.rotSec <= 50
+                            ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7]'
+                            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/35 dark:text-[#FCD34D]'
+                        }`}
+                      >
+                        {selected.rotSec <= 50 ? 'SLA PASS' : 'SLA >50s'}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div>
@@ -470,6 +503,30 @@ export function FlightArchiveView({
                     </li>
                   ))}
                 </ol>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]">
+              <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                Export record
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyRecord('csv')}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:bg-slate-50 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] cursor-pointer"
+                >
+                  {copiedMode === 'csv' ? <Check className="h-3 w-3 text-[#059669]" /> : <Copy className="h-3 w-3" />}
+                  {copiedMode === 'csv' ? 'Copied CSV' : 'Copy CSV'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyRecord('json')}
+                  className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:bg-slate-50 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] cursor-pointer"
+                >
+                  {copiedMode === 'json' ? <Check className="h-3 w-3 text-[#059669]" /> : <Copy className="h-3 w-3" />}
+                  {copiedMode === 'json' ? 'Copied JSON' : 'Copy JSON'}
+                </button>
               </div>
             </div>
           </div>

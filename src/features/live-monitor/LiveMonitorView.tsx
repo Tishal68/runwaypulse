@@ -1,13 +1,16 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   BoxSelect,
   Compass,
   Minus,
+  Pause,
+  Play,
   Scan,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
+  X,
 } from 'lucide-react';
 import { RunwayViewport } from './RunwayViewport';
 import type { DetectorEngineStatus } from '../../services/videoDetector';
@@ -117,6 +120,15 @@ export function LiveMonitorView({
   onAutoIncursionAlert,
 }: LiveMonitorViewProps) {
   const [tuningOpen, setTuningOpen] = useState(false);
+  const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
+  const [tickerFilter, setTickerFilter] = useState<'all' | 'critical' | 'warning' | 'info'>('all');
+  const [frozenEvents, setFrozenEvents] = useState<LiveEvent[] | null>(null);
+
+  const displayedEvents = useMemo(() => {
+    const source = frozenEvents ?? events;
+    if (tickerFilter === 'all') return source;
+    return source.filter((e) => e.severity === tickerFilter);
+  }, [frozenEvents, events, tickerFilter]);
 
   const activeAircraftCount = tracks.filter((t) => t.objectClass === 'aircraft').length;
   const activeRotTrack = tracks.find((t) => t.objectClass === 'aircraft' && t.inRoi);
@@ -192,22 +204,22 @@ export function LiveMonitorView({
 
   return (
     <div className="space-y-5">
-      {/* Page header row + HUD toggle controls */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
+      {/* Page header row + HUD toggle controls (with non-shifting floating Tuning panel) */}
+      <div className="relative flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
             Live Monitor
           </h1>
-          <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
+          <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8] sm:whitespace-nowrap">
             Real-time tracking, ROT &amp; incursion monitoring
             <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="font-mono font-medium text-[#0F172A] dark:text-[#E2E8F0]">
+            <span className="font-mono font-medium text-[#0F172A] dark:text-[#E2E8F0] whitespace-nowrap">
               {runway}
             </span>
           </p>
         </div>
 
-        {/* Toggleable vector HUD overlay strip */}
+        {/* Consolidated 2-group toolbar: Canvas Overlays | Operator Tuning */}
         <div
           className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap"
           role="group"
@@ -234,6 +246,8 @@ export function LiveMonitorView({
             );
           })}
 
+          <span className="mx-1 hidden sm:inline-block h-5 w-px bg-[#E2E8F0] dark:bg-[#334155]" aria-hidden="true" />
+
           <button
             type="button"
             aria-label="Detection Tuning"
@@ -249,189 +263,199 @@ export function LiveMonitorView({
             Tuning
           </button>
         </div>
-      </div>
 
-      {/* Collapsible Detection Tuning strip */}
-      {tuningOpen && (
-        <section
-          aria-label="Detection tuning controls"
-          className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9] dark:border-[#1E293B]">
-            <div>
-              <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                Detection &amp; Incursion Debounce Tuning
-              </h2>
-              <p className="text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                Adjust confidence, NMS suppression, and multi-frame confirmation to eliminate false alerts.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onUpdateDetectorSettings(DEFAULT_DETECTOR_SETTINGS)}
-              className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] cursor-pointer whitespace-nowrap"
-            >
-              Reset Defaults
-            </button>
-          </div>
-
-          <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-            <label className="block">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Confidence</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {Math.round(detectorSettings.confidenceThreshold * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.15}
-                max={0.85}
-                step={0.01}
-                value={detectorSettings.confidenceThreshold}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    confidenceThreshold: Number(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-
-            <label className="block">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>NMS IoU</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {detectorSettings.nmsIouThreshold.toFixed(2)}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0.2}
-                max={0.75}
-                step={0.01}
-                value={detectorSettings.nmsIouThreshold}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    nmsIouThreshold: Number(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-
-            <label className="block">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Confirm Frames</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {detectorSettings.incursionConfirmFrames}f
-                </span>
-              </div>
-              <input
-                type="range"
-                min={2}
-                max={8}
-                step={1}
-                value={detectorSettings.incursionConfirmFrames}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    incursionConfirmFrames: Number(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-
-            <label className="block">
-              <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Motion Diff</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {detectorSettings.motionDiffThreshold}
-                </span>
-              </div>
-              <input
-                type="range"
-                min={18}
-                max={55}
-                step={1}
-                value={detectorSettings.motionDiffThreshold}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    motionDiffThreshold: Number(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-
-            <div>
-              <span className="block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                CV Model Backbone
-              </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 dark:border-[#334155] dark:bg-[#0B1120]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      modelBase: 'lite_mobilenet_v2',
-                    })
-                  }
-                  className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    detectorSettings.modelBase === 'lite_mobilenet_v2'
-                      ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
-                  }`}
-                >
-                  Fast
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      modelBase: 'mobilenet_v2',
-                    })
-                  }
-                  className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    detectorSettings.modelBase === 'mobilenet_v2'
-                      ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
-                  }`}
-                >
-                  Accurate
-                </button>
-              </div>
-            </div>
-
-            <label className="flex items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 cursor-pointer dark:border-[#334155] dark:bg-[#0B1120]">
+        {/* Floating non-layout-shifting Tuning popover */}
+        {tuningOpen && (
+          <section
+            aria-label="Detection tuning controls"
+            className="absolute right-0 top-full z-40 mt-2 w-[min(92vw,44rem)] rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] p-4 shadow-xl dark:border-[#334155] dark:bg-[#0F172A]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9] dark:border-[#1E293B]">
               <div>
-                <div className="text-[11px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                  Auto-Capture
+                <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  Detection &amp; Incursion Debounce Tuning
+                </h2>
+                <p className="text-[12px] text-[#64748B] dark:text-[#94A3B8]">
+                  Adjust confidence, NMS suppression, and multi-frame confirmation without shifting layout.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onUpdateDetectorSettings(DEFAULT_DETECTOR_SETTINGS)}
+                  className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] cursor-pointer whitespace-nowrap"
+                >
+                  Reset Defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTuningOpen(false)}
+                  aria-label="Close tuning panel"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="block">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  <span>Confidence</span>
+                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                    {Math.round(detectorSettings.confidenceThreshold * 100)}%
+                  </span>
                 </div>
-                <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                  Save incursion frames
+                <input
+                  type="range"
+                  min={0.15}
+                  max={0.85}
+                  step={0.01}
+                  value={detectorSettings.confidenceThreshold}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      confidenceThreshold: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                />
+              </label>
+
+              <label className="block">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  <span>NMS IoU</span>
+                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                    {detectorSettings.nmsIouThreshold.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={0.75}
+                  step={0.01}
+                  value={detectorSettings.nmsIouThreshold}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      nmsIouThreshold: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                />
+              </label>
+
+              <label className="block">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  <span>Confirm Frames</span>
+                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                    {detectorSettings.incursionConfirmFrames}f
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={2}
+                  max={8}
+                  step={1}
+                  value={detectorSettings.incursionConfirmFrames}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      incursionConfirmFrames: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                />
+              </label>
+
+              <label className="block">
+                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  <span>Motion Diff</span>
+                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+                    {detectorSettings.motionDiffThreshold}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={18}
+                  max={55}
+                  step={1}
+                  value={detectorSettings.motionDiffThreshold}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      motionDiffThreshold: Number(e.target.value),
+                    })
+                  }
+                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                />
+              </label>
+
+              <div>
+                <span className="block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
+                  CV Model Backbone
+                </span>
+                <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 dark:border-[#334155] dark:bg-[#0B1120]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDetectorSettings({
+                        ...detectorSettings,
+                        modelBase: 'lite_mobilenet_v2',
+                      })
+                    }
+                    className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      detectorSettings.modelBase === 'lite_mobilenet_v2'
+                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                        : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
+                    }`}
+                  >
+                    Fast
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateDetectorSettings({
+                        ...detectorSettings,
+                        modelBase: 'mobilenet_v2',
+                      })
+                    }
+                    className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      detectorSettings.modelBase === 'mobilenet_v2'
+                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
+                        : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
+                    }`}
+                  >
+                    Accurate
+                  </button>
                 </div>
               </div>
-              <input
-                type="checkbox"
-                checked={detectorSettings.autoCaptureIncursions}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    autoCaptureIncursions: e.target.checked,
-                  })
-                }
-                className="h-4 w-4 accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-          </div>
-        </section>
-      )}
+
+              <label className="flex items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 cursor-pointer dark:border-[#334155] dark:bg-[#0B1120]">
+                <div>
+                  <div className="text-[11px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
+                    Auto-Capture
+                  </div>
+                  <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                    Save incursion frames
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={detectorSettings.autoCaptureIncursions}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      autoCaptureIncursions: e.target.checked,
+                    })
+                  }
+                  className="h-4 w-4 accent-[#2563EB] cursor-pointer"
+                />
+              </label>
+            </div>
+          </section>
+        )}
+      </div>
 
       {/* Main split: Wide Video Viewport + Right Risk Matrix & Live Event Ticker */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-start">
@@ -449,12 +473,16 @@ export function LiveMonitorView({
             onVideoStatusChange={onVideoStatusChange}
             onSnapshotCaptured={onSnapshotCaptured}
             onAutoIncursionAlert={onAutoIncursionAlert}
+            selectedTrackId={selectedTrackId}
+            onSelectTrack={setSelectedTrackId}
           />
 
           <RunwaySchematic
             runway={runway}
             tracks={tracks}
             monitoringState={monitoringState}
+            selectedTrackId={selectedTrackId}
+            onSelectTrack={setSelectedTrackId}
           />
 
           {/* KPI strip directly below the viewport */}
@@ -620,11 +648,22 @@ export function LiveMonitorView({
                 />
               </div>
               {riskAssessment.conflictTrackIds.length > 0 && (
-                <div className="mt-2 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Tracked pair:{' '}
-                  <span className="font-semibold text-[#0F172A] dark:text-[#E2E8F0]">
-                    {riskAssessment.conflictTrackIds.join(' · ')}
-                  </span>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  <span>Tracked pair:</span>
+                  {riskAssessment.conflictTrackIds.map((tid) => (
+                    <button
+                      key={tid}
+                      type="button"
+                      onClick={() => setSelectedTrackId(selectedTrackId === tid ? null : tid)}
+                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                        selectedTrackId === tid
+                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:border-[#CBD5E1] dark:border-[#334155] dark:bg-[#0B1120] dark:text-[#E2E8F0]'
+                      }`}
+                    >
+                      {tid}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -634,13 +673,55 @@ export function LiveMonitorView({
             aria-label="Live event ticker"
             className="flex flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A] overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
-              <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                Live Event Ticker
-              </h2>
-              <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                {events.length}{eventsTruncated ? `/${MAX_EVENTS_BUFFER}` : ''} events
-              </span>
+            <div className="border-b border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                  Live Event Ticker
+                </h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFrozenEvents(frozenEvents ? null : [...events])}
+                    aria-pressed={Boolean(frozenEvents)}
+                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer ${
+                      frozenEvents
+                        ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/30 dark:text-[#FCD34D]'
+                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]'
+                    }`}
+                  >
+                    {frozenEvents ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                    {frozenEvents ? 'Resume' : 'Hold'}
+                  </button>
+                  <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
+                    {displayedEvents.length}{eventsTruncated ? `/${MAX_EVENTS_BUFFER}` : ''}
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2 flex items-center gap-1" role="group" aria-label="Filter ticker severity">
+                {(
+                  [
+                    { key: 'all', label: 'All' },
+                    { key: 'critical', label: 'Alert' },
+                    { key: 'warning', label: 'Caution' },
+                    { key: 'info', label: 'Track' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={tickerFilter === item.key}
+                    onClick={() => setTickerFilter(item.key)}
+                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer ${
+                      tickerFilter === item.key
+                        ? 'bg-[#0F172A] text-white dark:bg-[#2563EB]'
+                        : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {eventsTruncated && (
@@ -650,7 +731,12 @@ export function LiveMonitorView({
             )}
 
             <div className="console-scroll flex-1 max-h-[340px] overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
-              {events.map((evt) => {
+              {displayedEvents.length === 0 ? (
+                <div className="px-4 py-8 text-center text-[12px] text-[#64748B] dark:text-[#94A3B8]">
+                  No events matching filter.
+                </div>
+              ) : (
+                displayedEvents.map((evt) => {
                 const isSystem = evt.trackId === 'SYSTEM';
                 const sev = isSystem
                   ? {
@@ -681,7 +767,8 @@ export function LiveMonitorView({
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
           </section>
         </div>

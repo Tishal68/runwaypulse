@@ -4,6 +4,9 @@ interface RunwaySchematicProps {
   runway: RunwayId;
   tracks: ActiveTrack[];
   monitoringState: MonitoringState;
+  calibrated?: boolean;
+  selectedTrackId?: string | null;
+  onSelectTrack?: (trackId: string | null) => void;
 }
 
 const TAXIWAYS: Record<RunwayId, Array<{ label: string; x: number }>> = {
@@ -31,7 +34,14 @@ function trackColor(track: ActiveTrack): string {
   return '#3B82F6';
 }
 
-export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchematicProps) {
+export function RunwaySchematic({
+  runway,
+  tracks,
+  monitoringState,
+  calibrated = false,
+  selectedTrackId = null,
+  onSelectTrack,
+}: RunwaySchematicProps) {
   const isLive = monitoringState === 'LOCAL_CV_LIVE' || monitoringState === 'BACKEND_LIVE';
   const exits = TAXIWAYS[runway];
   const desig = runway.replace('RWY ', '');
@@ -41,29 +51,51 @@ export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchem
       aria-label="Runway surface plan view"
       className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
     >
-      <div className="flex items-center justify-between gap-2 mb-2">
-        <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#CBD5E1]">
-          Plan-View Strip · {runway}
-        </h2>
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#CBD5E1]">
+            Plan-View Strip · {runway}
+          </h2>
+          <span
+            className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium tabular-nums ${
+              calibrated
+                ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7]'
+                : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#334155] dark:bg-[#0B1120] dark:text-[#94A3B8]'
+            }`}
+          >
+            {calibrated ? 'CALIBRATED · HOMOGRAPHY' : 'UNCALIBRATED · 2D PROJ'}
+          </span>
+        </div>
+
         <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-          {isLive ? `${tracks.length} tracks` : 'UNCALIBRATED · 2D PROJ'}
+          {isLive ? `${tracks.length} active track${tracks.length === 1 ? '' : 's'}` : 'STANDBY'}
         </span>
       </div>
 
       <svg
-        viewBox="0 0 500 92"
+        viewBox="0 0 500 96"
         className="w-full h-auto rounded border border-[#E2E8F0] bg-[#0B1120] dark:border-[#1E293B]"
         role="img"
         aria-label={`Top-down schematic for ${runway} showing ${tracks.length} active tracks`}
       >
-        {/* Taxiway apron stubs */}
-        <line x1="20" y1="74" x2="480" y2="74" stroke="#1E293B" strokeWidth="6" />
+        {/* Parallel taxiway lane + exit stubs with hold-short bars */}
+        <line x1="20" y1="76" x2="480" y2="76" stroke="#1E293B" strokeWidth="6" />
         {exits.map((t) => (
           <g key={t.label}>
-            <line x1={t.x} y1="54" x2={t.x} y2="74" stroke="#334155" strokeWidth="5" />
+            <line x1={t.x} y1="54" x2={t.x} y2="76" stroke="#334155" strokeWidth="5" />
+            <line
+              x1={t.x - 5}
+              y1="61"
+              x2={t.x + 5}
+              y2="61"
+              stroke="#F59E0B"
+              strokeWidth="1.2"
+              strokeDasharray="2 1.5"
+              opacity="0.75"
+            />
             <text
               x={t.x}
-              y="87"
+              y="90"
               textAnchor="middle"
               fill="#64748B"
               fontSize="8"
@@ -74,8 +106,9 @@ export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchem
           </g>
         ))}
 
-        {/* Runway asphalt strip */}
+        {/* Runway asphalt strip & subtle TDZ aiming box */}
         <rect x="20" y="22" width="460" height="32" rx="2" fill="#1E293B" stroke="#475569" strokeWidth="1" />
+        <rect x="64" y="24" width="128" height="28" fill="#2563EB" opacity="0.08" />
 
         {/* Threshold piano keys */}
         {[26, 32, 38, 44].map((y) => (
@@ -85,7 +118,9 @@ export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchem
           </g>
         ))}
 
-        {/* Centerline dashes */}
+        {/* Edge lines + Centerline dashes */}
+        <line x1="20" y1="23" x2="480" y2="23" stroke="#64748B" strokeWidth="0.6" opacity="0.5" />
+        <line x1="20" y1="53" x2="480" y2="53" stroke="#64748B" strokeWidth="0.6" opacity="0.5" />
         <line
           x1="56"
           y1="38"
@@ -97,9 +132,9 @@ export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchem
           opacity="0.7"
         />
 
-        {/* TDZ/Departure tripwire indicator */}
-        <line x1="262" y1="20" x2="262" y2="56" stroke="#F59E0B" strokeWidth="1.5" strokeDasharray="3 2" />
-        <text x="262" y="14" textAnchor="middle" fill="#FBBF24" fontSize="7.5" fontFamily="IBM Plex Mono, monospace">
+        {/* TDZ / Departure tripwire indicator */}
+        <line x1="262" y1="19" x2="262" y2="56" stroke="#F59E0B" strokeWidth="1.5" strokeDasharray="3 2" />
+        <text x="262" y="13" textAnchor="middle" fill="#FBBF24" fontSize="7.5" fontFamily="IBM Plex Mono, monospace">
           TDZ/DEP
         </text>
 
@@ -108,24 +143,50 @@ export function RunwaySchematic({ runway, tracks, monitoringState }: RunwaySchem
           {desig}
         </text>
 
-        {/* Live track pips mapped from normalized image coords */}
+        {/* Live interactive track pips */}
         {tracks.map((tr) => {
           const px = 24 + Math.max(0, Math.min(1, (tr.x + tr.w / 2) / 100)) * 452;
-          const py = tr.inRoi ? 38 : tr.isAirborne ? 14 : 62;
+          const py = tr.inRoi ? 38 : tr.isAirborne ? 14 : 63;
           const color = trackColor(tr);
           const vx = Math.max(-18, Math.min(18, (tr.vx ?? 0) * 1.4));
+          const isSelected = selectedTrackId === tr.id;
+          const tip = `${tr.id} · ${tr.aircraftType} (${Math.round(tr.confidence * 100)}%) · ROT ${tr.rotSec.toFixed(1)}s`;
           return (
-            <g key={tr.id}>
+            <g
+              key={tr.id}
+              className={onSelectTrack ? 'cursor-pointer' : undefined}
+              onClick={() => onSelectTrack?.(isSelected ? null : tr.id)}
+            >
+              <title>{tip}</title>
+              {isSelected && (
+                <circle
+                  cx={px}
+                  cy={py}
+                  r="8"
+                  fill="none"
+                  stroke="#93C5FD"
+                  strokeWidth="1.4"
+                  strokeDasharray="2.5 1.5"
+                />
+              )}
               {Math.abs(vx) > 1 && (
                 <line x1={px} y1={py} x2={px + vx} y2={py} stroke={color} strokeWidth="1.5" opacity="0.85" />
               )}
-              <circle cx={px} cy={py} r="4.5" fill={color} stroke="#0F172A" strokeWidth="1.2" />
+              <circle
+                cx={px}
+                cy={py}
+                r="4.5"
+                fill={color}
+                stroke={isSelected ? '#FFFFFF' : '#0F172A'}
+                strokeWidth={isSelected ? '1.6' : '1.2'}
+              />
               <text
                 x={px}
-                y={py - 8}
+                y={py - 9}
                 textAnchor="middle"
-                fill="#F8FAFC"
+                fill={isSelected ? '#93C5FD' : '#F8FAFC'}
                 fontSize="8"
+                fontWeight={isSelected ? '700' : '500'}
                 fontFamily="IBM Plex Mono, monospace"
               >
                 {tr.id}

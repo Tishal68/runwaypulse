@@ -69,8 +69,7 @@ def test_live_onnx_inference_on_real_image():
     assert s["loaded"] is True
     assert s["provider"] is not None
     assert s["inputSize"] == [640, 640]
-    assert s["evalReport"] is not None
-    assert s["evalReport"]["map50"] == 0.9901
+    assert "aircraft_surface" in s["classes"].values()
 
     sample_path = Path(__file__).resolve().parents[2] / "src" / "assets" / "images" / "fod-debris-scan.jpg"
     if sample_path.exists():

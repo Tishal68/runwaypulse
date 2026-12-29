@@ -236,9 +236,11 @@ class OnnxYoloDetector:
             "error": self._load_error,
             "evalReport": self.get_eval_report(),
             "scopeNote": (
-                "Current weights (best.onnx) were trained on FOD-A 300x300 daylight data "
-                "for class 'fod_debris' only. Multi-class detection (aircraft, vehicles, "
-                "persons, wildlife) requires fine-tuning on labeled airside footage."
+                "Active weights (best.onnx) are Phase 2 YOLO11m trained on Airport Ground "
+                "Operations (4,054 images / 29,421 boxes) for 'aircraft_surface', "
+                "'ground_vehicle', and 'person'. Phase 1 FOD-only weights are archived "
+                "in ml/weights/fod_v1/. 'wildlife_bird', 'aircraft_airborne', and "
+                "'fod_debris' require adding labeled samples in a future Phase 3 merge."
             ),
         }
 

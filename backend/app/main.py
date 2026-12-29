@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from .adsb import fetch_nearby_adsb
 from .config import settings
 from .cv.homography import solve_homography
+from .cv.onnx_detector import OnnxYoloDetector, resolve_model_path
 from .database import SessionLocal, engine, get_db, init_db
 from .metrics import metrics
 from .models import (
@@ -39,6 +40,8 @@ from .security import csv_safe_cell, is_valid_video_upload, require_operator_aut
 from .seed import ensure_default_runways, seed_demo_records_if_empty
 from .storage import storage
 from .ws_hub import hub
+
+detector = OnnxYoloDetector(settings.model_path)
 
 ALLOWED_ALERT_TRANSITIONS: dict[str, set[str]] = {
     "Open": {"Acknowledged", "Dispatched"},
@@ -190,12 +193,15 @@ async def count_requests(request: Request, call_next):
 
 @app.get("/health")
 def health() -> dict[str, Any]:
+    resolved_model = resolve_model_path(settings.model_path)
     return {
         "status": "ok",
         "version": settings.app_version,
         "storage": storage.backend_name,
         "database": engine.dialect.name,
-        "modelConfigured": bool(settings.model_path),
+        "modelConfigured": resolved_model is not None,
+        "modelLoaded": detector._session is not None,
+        "modelPath": str(resolved_model) if resolved_model else None,
         "adsbMode": settings.adsb_mode,
         "wsClients": hub.client_count,
     }
@@ -204,11 +210,83 @@ def health() -> dict[str, Any]:
 @app.get("/api/ready")
 def ready(db: Session = Depends(get_db)) -> dict[str, Any]:
     db.execute(text("SELECT 1"))
+    resolved_model = resolve_model_path(settings.model_path)
     return {
         "ready": True,
         "database": engine.dialect.name,
         "storage": storage.backend_name,
         "sahiEnabled": settings.enable_sahi,
+        "modelAvailable": resolved_model is not None,
+    }
+
+
+@app.get("/api/model/status")
+def model_status() -> dict[str, Any]:
+    return detector.get_status()
+
+
+def _is_valid_image_upload(filename: str, header: bytes) -> bool:
+    ext = Path(filename).suffix.lower()
+    if ext not in {".jpg", ".jpeg", ".png", ".webp"}:
+        return False
+    if header.startswith(b"\xff\xd8\xff"):  # JPEG
+        return True
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):  # PNG
+        return True
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":  # WebP
+        return True
+    return False
+
+
+@app.post("/api/detect/image")
+async def detect_image(
+    file: UploadFile = File(...),
+    conf: float = Query(default=0.25, ge=0.01, le=0.99),
+    iou: float = Query(default=0.45, ge=0.05, le=0.95),
+    sahi: bool = Query(default=True),
+    max_fod_area_pct: float = Query(default=25.0, ge=0.0, le=100.0),
+) -> dict[str, Any]:
+    filename = file.filename or "frame.jpg"
+    header = await file.read(32)
+    if not _is_valid_image_upload(filename, header):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid image file. Allowed formats: JPEG, PNG, WebP with valid magic bytes.",
+        )
+
+    max_bytes = 20 * 1024 * 1024
+    rest = await file.read(max_bytes + 1)
+    data = header + rest
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=413, detail="Image exceeds max size (20 MB).")
+
+    try:
+        result = detector.detect_image_bytes(
+            data,
+            conf_threshold=conf,
+            nms_iou=iou,
+            enable_sahi=sahi and settings.enable_sahi,
+            slice_size=settings.sahi_slice_size,
+            overlap_ratio=settings.sahi_overlap,
+            max_fod_area_pct=max_fod_area_pct,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to decode or run inference on image: {exc}") from exc
+
+    return {
+        "detections": result.detections,
+        "count": len(result.detections),
+        "filteredLargeFodCount": result.filtered_large_fod_count,
+        "latencyMs": result.latency_ms,
+        "imageWidth": result.image_width,
+        "imageHeight": result.image_height,
+        "slicesRun": result.slices_run,
+        "sahiUsed": result.sahi_used,
+        "provider": result.provider,
+        "modelPath": result.model_path,
+        "source": "BACKEND_ONNX",
     }
 
 

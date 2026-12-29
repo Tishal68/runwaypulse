@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw, Server, XCircle } from 'lucide-react';
-import { testBackendConnection } from '../../services/backendClient';
+import {
+  fetchModelStatus,
+  testBackendConnection,
+  type BackendModelStatus,
+} from '../../services/backendClient';
 import type { ConnectionTestResult, DetectorSettings, OperatingMode } from '../../types/aviation';
 import { DEFAULT_DETECTOR_SETTINGS } from '../../utils/cvTracker';
 import { isInsecureRemoteHttp, validateBackendUrl } from '../../utils/validators';
@@ -27,6 +31,7 @@ export function SettingsView({
   const [urlInput, setUrlInput] = useState(backendUrl);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
+  const [modelStatus, setModelStatus] = useState<BackendModelStatus | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const handleSaveAndTest = async () => {
@@ -34,12 +39,19 @@ export function SettingsView({
     if (!check.valid) {
       setValidationError(check.error ?? 'Invalid URL');
       setTestResult(null);
+      setModelStatus(null);
       return;
     }
     setValidationError(null);
     onSaveBackendUrl(check.normalized);
     setTesting(true);
     const res = await testBackendConnection(check.normalized);
+    if (res.ok) {
+      const mStatus = await fetchModelStatus(check.normalized);
+      setModelStatus(mStatus);
+    } else {
+      setModelStatus(null);
+    }
     setTesting(false);
     setTestResult(res);
   };
@@ -175,6 +187,44 @@ export function SettingsView({
           </div>
         )}
 
+        {modelStatus && (
+          <div className="mt-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[12px] dark:border-[#334155] dark:bg-[#0B1120]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
+                ONNX Detector: {modelStatus.loaded ? 'Loaded' : 'Unavailable'}
+              </span>
+              {modelStatus.provider && (
+                <span className="rounded bg-[#DBEAFE] px-1.5 py-0.5 font-mono text-[11px] text-[#1D4ED8] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]">
+                  {modelStatus.provider}
+                </span>
+              )}
+            </div>
+            {modelStatus.modelPath && (
+              <div className="mt-1 font-mono text-[11px] text-[#475569] dark:text-[#94A3B8] break-all">
+                {modelStatus.modelPath} ({modelStatus.inputSize[0]}×{modelStatus.inputSize[1]})
+              </div>
+            )}
+            {modelStatus.evalReport && (
+              <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-[#0F172A] dark:text-[#E2E8F0]">
+                {typeof modelStatus.evalReport.map50 === 'number' && (
+                  <span>mAP@50: {(modelStatus.evalReport.map50 * 100).toFixed(2)}%</span>
+                )}
+                {typeof modelStatus.evalReport.map50_95 === 'number' && (
+                  <span>mAP@50-95: {(modelStatus.evalReport.map50_95 * 100).toFixed(2)}%</span>
+                )}
+                {modelStatus.evalReport.split && (
+                  <span className="text-[#64748B] dark:text-[#94A3B8]">
+                    split: {modelStatus.evalReport.split}
+                  </span>
+                )}
+              </div>
+            )}
+            <p className="mt-1.5 text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+              {modelStatus.scopeNote}
+            </p>
+          </div>
+        )}
+
         {/* Expected FastAPI Endpoint Contract */}
         <div className="mt-5 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
           <h3 className="text-[12px] font-semibold text-[#0F172A] dark:text-[#E2E8F0]">
@@ -215,6 +265,18 @@ export function SettingsView({
               <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/adsb/nearby</dt>
               <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
                 Optional ADS-B feed (dump1090 / OpenSky)
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/model/status</dt>
+              <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
+                ONNX model readiness, provider, eval metrics &amp; classes
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <dt className="text-[#2563EB] dark:text-[#60A5FA]">POST /api/detect/image</dt>
+              <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
+                Run real YOLO11m ONNX (+ optional SAHI) on an uploaded frame
               </dd>
             </div>
             <div className="flex flex-wrap items-baseline justify-between gap-2">

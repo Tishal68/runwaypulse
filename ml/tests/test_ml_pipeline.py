@@ -10,7 +10,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from evaluate_sahi import compute_latency_percentiles, evaluate_gates
+from evaluate_sahi import compute_latency_percentiles, evaluate_gates, extract_class_recall
 from ingest_and_convert import convert_voc_dir, load_taxonomy
 from split_dataset import split_dataset
 from validate_dataset import validate_staging_dir
@@ -100,3 +100,23 @@ def test_eval_gates_and_latency_percentiles():
     assert evaluate_gates(0.85, 0.92, 48.0)["all_passed"] is False
     assert evaluate_gates(0.93, 0.70, 48.0)["all_passed"] is False
     assert evaluate_gates(0.93, 0.92, 120.0)["all_passed"] is False
+
+
+def test_extract_class_recall_single_active_class():
+    class _FakeBox:
+        r = [0.9904]
+        ap_class_index = [5]
+
+    class _FakeMetrics:
+        names = {
+            0: "aircraft_surface",
+            1: "aircraft_airborne",
+            2: "ground_vehicle",
+            3: "person",
+            4: "wildlife_bird",
+            5: "fod_debris",
+        }
+        box = _FakeBox()
+
+    assert extract_class_recall(_FakeMetrics(), "fod_debris") == 0.9904
+    assert extract_class_recall(_FakeMetrics(), "aircraft_surface") is None

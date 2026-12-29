@@ -1,0 +1,25 @@
+{
+  "weights": "/kaggle/working/runwaypulse/runs/detect/ml/runs/yolo11m_fod_final-2/weights/best.pt",
+  "split": "test",
+  "map50": 0.9901,
+  "map50_95": 0.8907,
+  "fod_recall": null,
+  "latency": {
+    "p50_ms": 0.0,
+    "p95_ms": 0.0,
+    "p99_ms": 0.0
+  },
+  "acceptance": {
+    "gates": {
+      "min_map50": 0.9,
+      "min_fod_recall": 0.9,
+      "max_latency_p95_ms": 80.0
+    },
+    "checks": {
+      "map50_ok": true,
+      "fod_recall_ok": false,
+      "latency_p95_ok": false
+    },
+    "all_passed": false
+  }
+}

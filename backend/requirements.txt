@@ -11,9 +11,10 @@ boto3>=1.35.0
 websockets>=13.0
 pyyaml>=6.0.1
 pytest>=8.3.0
+pillow>=10.4.0
+onnxruntime>=1.18.0
 # Optional PostgreSQL driver (used in Docker Compose / production):
 # psycopg[binary]>=3.2.0
-# Optional CV/ML runtime (used by GPU cv-worker container):
+# Optional GPU CV/ML runtime (used by GPU cv-worker container):
 # opencv-python-headless>=4.10.0
-# onnxruntime>=1.18.0
 # ultralytics>=8.3.0

@@ -39,6 +39,27 @@ def compute_latency_percentiles(samples_ms: list[float]) -> dict[str, float]:
     return {"p50_ms": pct(0.50), "p95_ms": pct(0.95), "p99_ms": pct(0.99)}
 
 
+def extract_class_recall(metrics: Any, class_name: str) -> float | None:
+    """Look up recall for `class_name` via `metrics.box.ap_class_index` (not raw class id)."""
+    names = getattr(metrics, "names", None) or {}
+    target_id = next((idx for idx, n in names.items() if n == class_name), None)
+    if target_id is None:
+        return None
+    box = getattr(metrics, "box", None)
+    if box is None:
+        return None
+    recalls = list(getattr(box, "r", []) or [])
+    ap_class_index = getattr(box, "ap_class_index", None)
+    if ap_class_index is not None:
+        ap_indices = [int(i) for i in list(ap_class_index)]
+        if target_id in ap_indices:
+            pos = ap_indices.index(target_id)
+            if pos < len(recalls):
+                return float(recalls[pos])
+        return None
+    return float(recalls[target_id]) if target_id < len(recalls) else None
+
+
 def evaluate_gates(map50: float, fod_recall: float | None, latency_p95_ms: float) -> dict[str, Any]:
     checks = {
         "map50_ok": map50 >= ACCEPTANCE_GATES["min_map50"],
@@ -75,9 +96,7 @@ def main() -> int:
 
     map50 = float(metrics.box.map50)
     map50_95 = float(metrics.box.map)
-    names = metrics.names
-    fod_idx = next((idx for idx, n in names.items() if n == "fod_debris"), None)
-    fod_recall = float(metrics.box.r[fod_idx]) if fod_idx is not None and len(metrics.box.r) > fod_idx else None
+    fod_recall = extract_class_recall(metrics, "fod_debris")
 
     latencies: list[float] = []
     if args.sahi_sample_dir and args.sahi_sample_dir.is_dir():

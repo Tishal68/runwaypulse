@@ -185,3 +185,85 @@ export async function fetchBackendAnalyticsSummary(
     return null;
   }
 }
+
+export interface BackendModelStatus {
+  loaded: boolean;
+  modelPath: string | null;
+  provider: string | null;
+  inputSize: [number, number];
+  classes: Record<string, string>;
+  lastLatencyMs: number | null;
+  error: string | null;
+  evalReport: {
+    split?: string;
+    map50?: number;
+    map50_95?: number;
+    fod_recall?: number | null;
+  } | null;
+  scopeNote: string;
+}
+
+export async function fetchModelStatus(baseUrl: string): Promise<BackendModelStatus | null> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return null;
+  try {
+    const res = await fetchWithTimeout(`${normalized}/api/model/status`, 5000);
+    if (!res.ok) return null;
+    return (await res.json()) as BackendModelStatus;
+  } catch {
+    return null;
+  }
+}
+
+export interface BackendImageDetection {
+  className: string;
+  confidence: number;
+  bboxPct: { x: number; y: number; w: number; h: number };
+  bboxPx: { x1: number; y1: number; x2: number; y2: number };
+}
+
+export interface BackendDetectImageResponse {
+  detections: BackendImageDetection[];
+  count: number;
+  latencyMs: number;
+  imageWidth: number;
+  imageHeight: number;
+  slicesRun: number;
+  sahiUsed: boolean;
+  provider: string;
+  modelPath: string;
+  source: string;
+}
+
+export async function detectImageWithBackend(
+  baseUrl: string,
+  file: File,
+  opts?: { conf?: number; iou?: number; sahi?: boolean }
+): Promise<{ ok: true; data: BackendDetectImageResponse } | { ok: false; error: string }> {
+  const { valid, normalized } = validateBackendUrl(baseUrl);
+  if (!valid) return { ok: false, error: 'Invalid backend URL.' };
+  const params = new URLSearchParams();
+  if (opts?.conf !== undefined) params.set('conf', String(opts.conf));
+  if (opts?.iou !== undefined) params.set('iou', String(opts.iou));
+  if (opts?.sahi !== undefined) params.set('sahi', String(opts.sahi));
+  const form = new FormData();
+  form.append('file', file);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${normalized}/api/detect/image?${params.toString()}`, {
+      method: 'POST',
+      body: form,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Detection failed (HTTP ${res.status}).` };
+    }
+    const data = (await res.json()) as BackendDetectImageResponse;
+    return { ok: true, data };
+  } catch {
+    return { ok: false, error: 'Unable to reach /api/detect/image.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}

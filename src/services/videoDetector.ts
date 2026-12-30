@@ -39,6 +39,8 @@ export class VideoDetectorService {
   private loadedModelBase: DetectorSettings['modelBase'] | null = null;
   private status: DetectorEngineStatus = 'initializing';
   private initPromise: Promise<DetectorEngineStatus> | null = null;
+  private lastInitFailureMs = 0;
+  private initRetries = 0;
 
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D | null;
@@ -118,14 +120,17 @@ export class VideoDetectorService {
 
         const loadModel = cocoSsd.load({ base: modelBase });
         const timeout = new Promise<never>((_, reject) => {
-          timeoutId = window.setTimeout(() => reject(new Error('Model load timeout')), 20000);
+          timeoutId = window.setTimeout(() => reject(new Error('Model load timeout')), 60000);
         });
         this.model = await Promise.race([loadModel, timeout]);
         this.status = 'coco_ssd_ready';
+        this.initRetries = 0;
         return this.status;
-      } catch {
-        // Allow retry on subsequent init() calls instead of locking fallback permanently
+      } catch (err) {
+        console.warn('[RunwayPulse CV] COCO-SSD init fallback to motion detector:', err);
         this.initPromise = null;
+        this.lastInitFailureMs = Date.now();
+        this.initRetries += 1;
         this.status = 'motion_fallback';
         return this.status;
       } finally {
@@ -146,9 +151,19 @@ export class VideoDetectorService {
       return { detections: [], inferenceMs: 0, engine: this.status };
     }
 
+    // Retry neural net load once after transient cold-network timeout instead of locking fallback permanently
+    if (
+      !this.model &&
+      this.status === 'motion_fallback' &&
+      this.initRetries < 3 &&
+      Date.now() - this.lastInitFailureMs > 8000
+    ) {
+      void this.init(settings.modelBase);
+    }
+
     // 1. Primary path: real neural network object detection via COCO-SSD
     if (this.model && this.ctx) {
-      const targetW = settings.modelBase === 'mobilenet_v2' ? 480 : 384;
+      const targetW = settings.modelBase === 'mobilenet_v2' ? 640 : 512;
       const aspect = video.videoHeight / video.videoWidth;
       const targetH = Math.round(targetW * aspect);
       if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
@@ -187,8 +202,8 @@ export class VideoDetectorService {
         const detections = applyNMS(raw, settings.nmsIouThreshold);
         const inferenceMs = Number((performance.now() - start).toFixed(1));
         return { detections, inferenceMs, engine: 'coco_ssd_ready' };
-      } catch {
-        // Fall through gracefully on WebGL context errors
+      } catch (err) {
+        console.warn('[RunwayPulse CV] COCO-SSD inference error:', err);
       }
     }
 

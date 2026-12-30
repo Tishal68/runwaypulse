@@ -43,7 +43,7 @@ from .seed import ensure_default_runways, seed_demo_records_if_empty
 from .storage import storage
 from .ws_hub import hub
 
-detector = OnnxYoloDetector(settings.model_path)
+detector = OnnxYoloDetector(settings.model_path, settings.general_model_path)
 
 ALLOWED_ALERT_TRANSITIONS: dict[str, set[str]] = {
     "Open": {"Acknowledged", "Dispatched"},

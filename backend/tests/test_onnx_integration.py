@@ -156,3 +156,57 @@ def test_cors_allows_ai_studio_preview_and_private_network_preflight():
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == origin
     assert resp.headers.get("access-control-allow-private-network") == "true"
+
+
+def test_map_coco_class_to_airside_filters_relevant_classes():
+    from app.cv.onnx_detector import map_coco_class_to_airside
+
+    assert map_coco_class_to_airside("airplane") == "aircraft_surface"
+    assert map_coco_class_to_airside("truck") == "ground_vehicle"
+    assert map_coco_class_to_airside("car") == "ground_vehicle"
+    assert map_coco_class_to_airside("bus") == "ground_vehicle"
+    assert map_coco_class_to_airside("person") == "person"
+    assert map_coco_class_to_airside("bird") == "wildlife_bird"
+    assert map_coco_class_to_airside("bench") is None
+    assert map_coco_class_to_airside("chair") is None
+
+
+def test_dual_model_ensemble_runs_and_merges_detections():
+    from app.cv.onnx_detector import OnnxYoloDetector
+
+    class FakeSession:
+        def __init__(self, outputs):
+            self._outputs = outputs
+
+        def run(self, *_args, **_kwargs):
+            return [self._outputs]
+
+    det = OnnxYoloDetector()
+    det._input_w = 640
+    det._input_h = 640
+    det._input_name = "images"
+    det._provider = "CPUExecutionProvider"
+    det._class_names = {0: "aircraft_surface", 2: "ground_vehicle", 3: "person"}
+
+    # Primary detects custom ground_vehicle (class 2; max class id=3 -> 4+4=8 channels)
+    p_out = np.zeros((1, 8, 2), dtype=np.float32)
+    p_out[0, 0:4, 0] = [120.0, 400.0, 80.0, 60.0]
+    p_out[0, 4 + 2, 0] = 0.91
+    det._session = FakeSession(p_out)
+
+    # General COCO detects airplane (class 4) and irrelevant bench (class 13)
+    det._general_input_w = 640
+    det._general_input_h = 480
+    det._general_input_name = "images"
+    det._general_class_names = {4: "airplane", 13: "bench"}
+    g_out = np.zeros((1, 18, 2), dtype=np.float32)
+    g_out[0, 0:4, 0] = [320.0, 240.0, 200.0, 100.0]
+    g_out[0, 4 + 4, 0] = 0.85
+    g_out[0, 0:4, 1] = [500.0, 300.0, 40.0, 20.0]
+    g_out[0, 4 + 13, 1] = 0.95
+    det._general_session = FakeSession(g_out)
+
+    img = Image.new("RGB", (640, 480), color=(90, 90, 90))
+    res = det.detect_pil_image(img, conf_threshold=0.25, enable_sahi=False)
+    classes = sorted(d["className"] for d in res.detections)
+    assert classes == ["aircraft_surface", "ground_vehicle"]

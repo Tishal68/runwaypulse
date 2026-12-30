@@ -47,6 +47,7 @@ class Settings(BaseSettings):
 
     # Optional CV model / SAHI settings (set MODEL_URL to auto-download ONNX weights in cloud deploys)
     model_path: str = ""
+    general_model_path: str = ""
     model_url: str = ""
     enable_sahi: bool = True
     sahi_slice_size: int = 640

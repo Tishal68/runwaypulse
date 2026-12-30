@@ -72,6 +72,27 @@ export async function testBackendConnection(rawUrl: string): Promise<ConnectionT
       };
     }
 
+    const anyFulfilled =
+      healthRes.status === 'fulfilled' ||
+      flightsRes.status === 'fulfilled' ||
+      alertsRes.status === 'fulfilled';
+
+    if (!anyFulfilled) {
+      const isHttpsOrigin =
+        typeof window !== 'undefined' && window.location?.protocol === 'https:';
+      const isLoopbackTarget = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(base);
+
+      return {
+        ok: false,
+        latencyMs,
+        message:
+          isHttpsOrigin && isLoopbackTarget
+            ? `Browser blocked request to ${base} from this HTTPS page (Brave Shields, Private Network Access, or CORS). Allow local network access in site settings, open the UI locally at http://localhost:4173, or expose FastAPI over an HTTPS URL.`
+            : `Unable to reach ${base}. Ensure FastAPI + YOLO11m is running on port 8000 with CORS enabled (or try http://127.0.0.1:8000).`,
+        endpoints: { health: false, flights: false, alerts: false },
+      };
+    }
+
     return {
       ok: false,
       latencyMs,

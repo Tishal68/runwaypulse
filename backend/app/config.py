@@ -22,7 +22,11 @@ class Settings(BaseSettings):
         "http://localhost:5173,http://127.0.0.1:5173,"
         "https://runwaypulse.ai.studio"
     )
-    cors_origin_regex: str = ""
+    cors_origin_regex: str = (
+        r"^https://([a-zA-Z0-9-]+\.)*"
+        r"(ai\.studio|scf\.usercontent\.goog|googleusercontent\.com|run\.app|vercel\.app|netlify\.app|github\.io)$"
+        r"|^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+    )
 
     # Optional API key guarding mutating endpoints (leave empty for local dev)
     api_key: str = ""

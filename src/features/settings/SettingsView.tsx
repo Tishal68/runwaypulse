@@ -344,7 +344,7 @@ export function SettingsView({
                 )}
               </div>
               <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Routes frames or RTSP feeds to your Python FastAPI server running custom-trained YOLO11m (`best.onnx`), SAHI tiling, and WebSocket telemetry.
+                Routes frames or RTSP feeds to your Python FastAPI server running custom-trained YOLO11m (<code className="font-mono text-[11px]">best.onnx</code>), SAHI tiling, and WebSocket telemetry.
               </p>
             </button>
           </div>
@@ -396,17 +396,51 @@ export function SettingsView({
           </div>
 
           {testResult && (
-            <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/70 p-3 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+            <div className="space-y-2 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/70 p-3 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/60">
               <div className="font-medium text-[#172033] dark:text-[#F1F5F9]">
                 Connection Check: {testResult.message}
               </div>
               {testResult.endpoints && (
-                <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-[#64748B]">
-                  <span>/health: {testResult.endpoints.health ? 'OK' : 'FAIL'}</span>
-                  <span>/api/flights: {testResult.endpoints.flights ? 'OK' : 'FAIL'}</span>
-                  <span>/api/alerts: {testResult.endpoints.alerts ? 'OK' : 'FAIL'}</span>
+                <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+                  <span
+                    className={
+                      testResult.endpoints.health
+                        ? 'text-[#16A36A] dark:text-[#4ADE80]'
+                        : 'text-[#DC4444] dark:text-[#F87171]'
+                    }
+                  >
+                    /health: {testResult.endpoints.health ? 'OK' : 'FAIL'}
+                  </span>
+                  <span
+                    className={
+                      testResult.endpoints.flights
+                        ? 'text-[#16A36A] dark:text-[#4ADE80]'
+                        : 'text-[#DC4444] dark:text-[#F87171]'
+                    }
+                  >
+                    /api/flights: {testResult.endpoints.flights ? 'OK' : 'FAIL'}
+                  </span>
+                  <span
+                    className={
+                      testResult.endpoints.alerts
+                        ? 'text-[#16A36A] dark:text-[#4ADE80]'
+                        : 'text-[#DC4444] dark:text-[#F87171]'
+                    }
+                  >
+                    /api/alerts: {testResult.endpoints.alerts ? 'OK' : 'FAIL'}
+                  </span>
                 </div>
               )}
+              {!testResult.ok &&
+                typeof window !== 'undefined' &&
+                window.location?.protocol === 'https:' && (
+                  <p className="border-t border-[#E2E8F0] pt-2 text-[11px] text-[#64748B] dark:border-[#334155] dark:text-[#CBD5E1]">
+                    Tip for Brave/Chrome on HTTPS sites: enable{' '}
+                    <strong>Local network / localhost access</strong> in site permissions (or lower Brave Shields for localhost), run the UI locally at{' '}
+                    <code className="font-mono">http://localhost:4173</code>, or expose FastAPI over HTTPS (e.g.,{' '}
+                    <code className="font-mono">cloudflared tunnel --url http://localhost:8000</code>).
+                  </p>
+                )}
             </div>
           )}
         </section>
@@ -515,7 +549,7 @@ export function SettingsView({
 
             <div className="space-y-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3 dark:border-[#1E293B] dark:bg-[#17243A]/40">
               <label className="block text-xs font-medium text-[#172033] dark:text-[#E2E8F0]">
-                Browser CV Backbone (`@tensorflow-models/coco-ssd`)
+                Browser CV Backbone (<code className="font-mono text-[11px]">@tensorflow-models/coco-ssd</code>)
               </label>
               <select
                 value={detectorSettings.modelBase}
@@ -686,7 +720,7 @@ export function SettingsView({
                 Runway Corridor &amp; ROI Geometry ({activeRunway})
               </h2>
               <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
-                Inspect normalized ROI polygon vertices (`1000×562.5`), Touchdown Zone line, and homography calibration state.
+                Inspect normalized ROI polygon vertices (<code className="font-mono text-[11px]">1000×562.5</code>), Touchdown Zone line, and homography calibration state.
               </p>
             </div>
             {onSelectRunway && (
@@ -760,7 +794,7 @@ export function SettingsView({
                 </span>
               </div>
               <p className="text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                Pixel displacement speeds (`px/s`) and 2D schematic coordinates remain uncalibrated until a 4-point runway meter-plane homography matrix is registered against fixed airfield landmarks on the FastAPI backend.
+                Pixel displacement speeds (<code className="font-mono text-[11px]">px/s</code>) and 2D schematic coordinates remain uncalibrated until a 4-point runway meter-plane homography matrix is registered against fixed airfield landmarks on the FastAPI backend.
               </p>
               {overlays && onToggleOverlay && (
                 <div className="mt-3 flex flex-wrap gap-2">

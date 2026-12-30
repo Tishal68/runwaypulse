@@ -140,3 +140,19 @@ def test_cors_allows_ai_studio_origin():
     )
     assert resp.status_code == 200
     assert resp.headers.get("access-control-allow-origin") == "https://runwaypulse.ai.studio"
+
+
+def test_cors_allows_ai_studio_preview_and_private_network_preflight():
+    client = TestClient(app)
+    origin = "https://preview-abc123.scf.usercontent.goog"
+    resp = client.options(
+        "/health",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Private-Network": "true",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == origin
+    assert resp.headers.get("access-control-allow-private-network") == "true"

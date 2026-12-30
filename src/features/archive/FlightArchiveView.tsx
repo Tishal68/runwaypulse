@@ -1,534 +1,548 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Search, X } from 'lucide-react';
-import { RUNWAY_DAY_IMAGE, RUNWAY_NIGHT_IMAGE } from '../../data/seedData';
-import type { FlightFilter, FlightRecord } from '../../types/aviation';
-import { flightsToCsv } from '../../utils/cvTracker';
-import { MAX_FLIGHTS_BUFFER } from '../../utils/runwayStore';
-import { filterFlights } from '../../utils/simulation';
+import {
+  Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  FileSpreadsheet,
+  Search,
+  X,
+} from 'lucide-react';
 import { ProvenanceBadge } from '../../components/ProvenanceBadge';
+import type { FlightRecord, RunwayId } from '../../types/aviation';
+import { flightsToCsv } from '../../utils/cvTracker';
 
 interface FlightArchiveViewProps {
   flights: FlightRecord[];
   flightsTruncated?: boolean;
 }
 
-const FILTERS: FlightFilter[] = ['All', 'Landing', 'Takeoff', 'Incursion'];
+type FilterKey = 'All' | 'Landing' | 'Takeoff' | 'Incursion' | 'Live Only';
+type RunwayFilter = 'All' | RunwayId;
+
+const FILTERS: FilterKey[] = ['All', 'Landing', 'Takeoff', 'Incursion', 'Live Only'];
 const PAGE_SIZE = 25;
 
-function statusTextClass(status: FlightRecord['status']): string {
-  if (status === 'Alert') return 'text-[#DC2626] dark:text-[#F87171] font-semibold';
-  if (status === 'Flagged') return 'text-[#D97706] dark:text-[#FBBF24] font-semibold';
-  return 'text-[#059669] dark:text-[#34D399] font-medium';
-}
-
-function qualityTextClass(quality: FlightRecord['touchdownQuality']): string {
-  if (quality === 'Long') return 'text-[#D97706] dark:text-[#FBBF24]';
-  if (quality === 'Firm') return 'text-[#2563EB] dark:text-[#60A5FA]';
-  if (quality === 'Smooth') return 'text-[#059669] dark:text-[#34D399]';
-  return 'text-[#64748B] dark:text-[#94A3B8]';
+function isLiveRecord(f: FlightRecord): boolean {
+  return f.source === 'local_cv' || f.source === 'backend';
 }
 
 export function FlightArchiveView({
   flights,
   flightsTruncated = false,
 }: FlightArchiveViewProps) {
+  const todayUtcDate = useMemo(() => new Date().toISOString().slice(0, 10), []);
   const [query, setQuery] = useState('');
-  const [activeFilter, setActiveFilter] = useState<FlightFilter>('All');
+  const [filter, setFilter] = useState<FilterKey>('All');
+  const [runwayFilter, setRunwayFilter] = useState<RunwayFilter>('All');
+  const [dateFilter, setDateFilter] = useState('');
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<FlightRecord | null>(null);
-  const [copiedMode, setCopiedMode] = useState<'json' | 'csv' | null>(null);
+  const [selectedFlightId, setSelectedFlightId] = useState<string | null>(null);
+  const [copiedFormat, setCopiedFormat] = useState<'json' | 'csv' | null>(null);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return flights.filter((f) => {
+      if (runwayFilter !== 'All' && f.runway !== runwayFilter) return false;
+      const live = isLiveRecord(f);
+      if (filter === 'Live Only' && !live) return false;
+      if (filter !== 'All' && filter !== 'Live Only' && f.operation !== filter) {
+        return false;
+      }
+      if (dateFilter && (!live || dateFilter !== todayUtcDate)) return false;
+      if (!q) return true;
+      return (
+        f.callsign.toLowerCase().includes(q) ||
+        f.trackId.toLowerCase().includes(q) ||
+        f.aircraftType.toLowerCase().includes(q) ||
+        f.exitTaxiway.toLowerCase().includes(q) ||
+        f.runway.toLowerCase().includes(q)
+      );
+    });
+  }, [flights, query, filter, runwayFilter, dateFilter, todayUtcDate]);
 
   useEffect(() => {
-    if (!selected) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelected(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [selected]);
-
-  const handleCopyRecord = (mode: 'json' | 'csv') => {
-    if (!selected || !navigator.clipboard) return;
-    const text =
-      mode === 'json'
-        ? JSON.stringify(selected, null, 2)
-        : flightsToCsv([selected]);
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopiedMode(mode);
-      window.setTimeout(() => setCopiedMode(null), 1600);
-    }).catch(() => {});
-  };
-
-  const filtered = useMemo(
-    () => filterFlights(flights, query, activeFilter),
-    [flights, query, activeFilter]
-  );
+    setPage(1);
+  }, [query, filter, runwayFilter, dateFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
   const pageStart = (safePage - 1) * PAGE_SIZE;
   const pageRows = filtered.slice(pageStart, pageStart + PAGE_SIZE);
 
-  const snapshotSrc =
-    selected?.snapshotDataUrl ??
-    (selected?.snapshotVariant === 'night' ? RUNWAY_NIGHT_IMAGE : RUNWAY_DAY_IMAGE);
+  const selectedFlight = useMemo(
+    () => (selectedFlightId ? flights.find((f) => f.id === selectedFlightId) ?? null : null),
+    [flights, selectedFlightId]
+  );
 
-  const handleExportCsv = () => {
-    const csv = flightsToCsv(filtered);
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const exportCsv = () => {
+    const csvContent = flightsToCsv(filtered);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `runwaypulse-archive-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `runwaypulse-flight-archive-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+  const handleCopyRow = async (flight: FlightRecord, format: 'json' | 'csv') => {
+    const payload =
+      format === 'json'
+        ? JSON.stringify(
+            { ...flight, snapshotDataUrl: flight.snapshotDataUrl ? '[attached]' : undefined },
+            null,
+            2
+          )
+        : flightsToCsv([flight]).split('\n')[1] ?? '';
+    try {
+      await navigator.clipboard.writeText(payload);
+      setCopiedFormat(format);
+      window.setTimeout(() => setCopiedFormat(null), 1600);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const statusPill = (status: FlightRecord['status']) => {
+    if (status === 'Alert') {
+      return 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#F87171]';
+    }
+    if (status === 'Flagged') {
+      return 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FBBF24]';
+    }
+    return 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40 dark:text-[#4ADE80]';
+  };
+
+  const renderDetailsContent = (flight: FlightRecord) => (
+    <div className="space-y-3.5 text-xs">
+      <div className="flex items-start justify-between border-b border-[#E2E8F0] pb-2.5 dark:border-[#1E293B]">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
-            Flight Archive
-          </h1>
-          <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-            Recorded runway movements, touchdown quality classifications, and occupancy durations.
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              {flight.trackId}
+            </span>
+            <ProvenanceBadge source={flight.source ?? 'demo'} />
+          </div>
+          <p className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+            {flight.callsign} · {flight.aircraftType}
           </p>
         </div>
-
         <button
           type="button"
-          onClick={handleExportCsv}
-          className="inline-flex items-center gap-2 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-1.5 text-[12px] font-medium text-[#0F172A] hover:bg-slate-50 dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC] dark:hover:bg-[#1E293B] whitespace-nowrap self-start sm:self-auto transition-colors cursor-pointer"
+          onClick={() => setSelectedFlightId(null)}
+          aria-label="Close recording details"
+          className="rounded p-1 text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#172033] dark:hover:bg-[#17243A]"
         >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          Export CSV ({filtered.length})
+          <X className="h-4 w-4" />
         </button>
       </div>
 
-      {flightsTruncated && (
-        <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2 text-[12px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
-          In-memory buffer cap reached: showing the newest {MAX_FLIGHTS_BUFFER} movement records. Connect a backend database for long-term retention.
+      {flight.snapshotDataUrl ? (
+        <div className="overflow-hidden rounded-md border border-[#E2E8F0] bg-[#17243A] dark:border-[#1E293B]">
+          <img
+            src={flight.snapshotDataUrl}
+            alt={`Captured detection frame for ${flight.trackId}`}
+            className="h-44 w-full object-contain"
+          />
+        </div>
+      ) : (
+        <div className="flex h-28 flex-col items-center justify-center rounded-md border border-dashed border-[#E2E8F0] bg-[#F4F6F9] text-[11px] text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A]/40 dark:text-[#94A3B8]">
+          <Camera className="mb-1 h-4 w-4" />
+          <span>No video snapshot frame attached to seed record</span>
         </div>
       )}
 
-      {/* Filter bar + Search */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div
-          className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-1 dark:border-[#1E293B] dark:bg-[#0F172A] self-start"
-          role="group"
-          aria-label="Filter flight operations"
-        >
-          {FILTERS.map((f) => {
-            const active = activeFilter === f;
-            return (
-              <button
-                key={f}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setActiveFilter(f);
-                  setPage(1);
-                }}
-                className={`rounded px-3 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#0F172A] text-white dark:bg-[#2563EB] dark:text-white'
-                    : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9]'
-                }`}
-              >
-                {f}
-              </button>
-            );
-          })}
+      <dl className="grid grid-cols-2 gap-2">
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-2 dark:border-[#1E293B] dark:bg-[#17243A]/50">
+          <dt className="text-[10px] uppercase tracking-wide text-[#64748B]">Timestamp UTC</dt>
+          <dd className="mt-0.5 font-mono font-semibold text-[#172033] tabular-nums dark:text-[#F1F5F9]">
+            {flight.timestampUtc} UTC
+          </dd>
         </div>
-
-        <div className="relative w-full sm:w-72">
-          <Search
-            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#64748B] dark:text-[#94A3B8]"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setPage(1);
-            }}
-            placeholder="Search Track ID, callsign, type..."
-            aria-label="Search flight archive"
-            className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] py-2 pl-9 pr-3 text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#1E293B] dark:bg-[#0F172A] dark:text-[#F8FAFC] dark:placeholder:text-[#64748B]"
-          />
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-2 dark:border-[#1E293B] dark:bg-[#17243A]/50">
+          <dt className="text-[10px] uppercase tracking-wide text-[#64748B]">Runway / Exit</dt>
+          <dd className="mt-0.5 font-mono font-semibold text-[#172033] dark:text-[#F1F5F9]">
+            {flight.runway} · {flight.exitTaxiway}
+          </dd>
         </div>
-      </div>
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-2 dark:border-[#1E293B] dark:bg-[#17243A]/50">
+          <dt className="text-[10px] uppercase tracking-wide text-[#64748B]">Operation</dt>
+          <dd className="mt-0.5 font-semibold text-[#172033] dark:text-[#F1F5F9]">
+            {flight.operation} ({flight.touchdownQuality})
+          </dd>
+        </div>
+        <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-2 dark:border-[#1E293B] dark:bg-[#17243A]/50">
+          <dt className="text-[10px] uppercase tracking-wide text-[#64748B]">Confidence</dt>
+          <dd className="mt-0.5 font-mono font-semibold text-[#172033] tabular-nums dark:text-[#F1F5F9]">
+            {Math.round(flight.confidence * 100)}%
+          </dd>
+        </div>
+      </dl>
 
-      {/* Narrow-screen card fallback (< md) */}
-      <div className="space-y-2.5 md:hidden">
-        {pageRows.length === 0 ? (
-          <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-8 text-center text-[13px] text-[#64748B] dark:border-[#1E293B] dark:bg-[#0F172A] dark:text-[#94A3B8]">
-            No movements match the current filter.
+      <div className="flex items-center justify-between rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+        <div>
+          <div className="text-[10px] uppercase tracking-wide text-[#64748B]">
+            Duration / ROT SLA
           </div>
-        ) : (
-          pageRows.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              onClick={() => setSelected(row)}
-              className="w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 text-left hover:bg-[#F8FAFC] dark:border-[#1E293B] dark:bg-[#0F172A] dark:hover:bg-[#1E293B]/60 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 font-mono text-[12px] font-medium text-[#2563EB] dark:text-[#60A5FA]">
-                  <span>{row.trackId}</span>
-                  <span className="font-normal text-[#64748B] dark:text-[#94A3B8]">
-                    {row.callsign}
-                  </span>
-                </div>
-                <ProvenanceBadge source={row.source} />
-              </div>
-              <div className="mt-1.5 flex items-center justify-between gap-2 text-[13px]">
-                <span className="text-[#0F172A] dark:text-[#E2E8F0]">
-                  {row.aircraftType} · {row.operation}
-                </span>
-                <span className={statusTextClass(row.status)}>{row.status}</span>
-              </div>
-              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                <span>{row.timestampUtc} UTC · {row.runway}</span>
-                <span>
-                  <span className={qualityTextClass(row.touchdownQuality)}>
-                    {row.touchdownQuality}
-                  </span>
-                  {' · '}ROT {row.rotSec.toFixed(1)}s
-                </span>
-              </div>
-            </button>
-          ))
+          <div className="font-mono text-sm font-semibold text-[#172033] tabular-nums dark:text-[#F1F5F9]">
+            {flight.rotSec > 0 ? `${flight.rotSec}s` : 'N/A'}
+          </div>
+        </div>
+        {flight.rotSec > 0 && (
+          <span
+            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${
+              flight.rotSec <= 50
+                ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40'
+                : 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40'
+            }`}
+          >
+            {flight.rotSec <= 50 ? 'WITHIN 50s SLA' : 'EXCEEDS 50s SLA'}
+          </span>
         )}
       </div>
 
-      {/* Desktop Data Table (md+) */}
-      <div className="hidden md:block overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
-        <div className="overflow-x-auto console-scroll">
-          <table className="w-full border-collapse text-left">
-            <thead>
-              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[12px] font-medium text-[#64748B] dark:border-[#1E293B] dark:bg-[#0B1120] dark:text-[#94A3B8]">
-                <th className="sticky left-0 z-10 bg-[#F8FAFC] px-4 py-3 whitespace-nowrap dark:bg-[#0B1120]">
-                  Track ID
-                </th>
-                <th className="px-4 py-3 whitespace-nowrap">UTC Timestamp</th>
-                <th className="px-4 py-3 whitespace-nowrap">Aircraft Type</th>
-                <th className="px-4 py-3 whitespace-nowrap">Operation</th>
-                <th className="px-4 py-3 whitespace-nowrap">Touchdown Quality</th>
-                <th className="px-4 py-3 text-right whitespace-nowrap">ROT (sec)</th>
-                <th className="px-4 py-3 whitespace-nowrap">Source</th>
-                <th className="px-4 py-3 whitespace-nowrap">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F1F5F9] text-[13px] dark:divide-[#1E293B]">
-              {pageRows.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={8}
-                    className="px-4 py-10 text-center text-[13px] text-[#64748B] dark:text-[#94A3B8]"
-                  >
-                    No movements match the current filter.
-                  </td>
-                </tr>
-              ) : (
-                pageRows.map((row) => (
-                  <tr
-                    key={row.id}
-                    tabIndex={0}
-                    role="button"
-                    onClick={() => setSelected(row)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setSelected(row);
-                      }
-                    }}
-                    className="group hover:bg-[#F8FAFC] focus:bg-[#EFF6FF] focus:outline-none dark:hover:bg-[#1E293B]/60 dark:focus:bg-[#1E293B] transition-colors cursor-pointer"
-                  >
-                    <td className="sticky left-0 z-10 bg-[#FFFFFF] group-hover:bg-[#F8FAFC] dark:bg-[#0F172A] dark:group-hover:bg-[#1E293B]/60 px-4 py-3 font-mono text-[12px] font-medium tabular-nums text-[#2563EB] dark:text-[#60A5FA] whitespace-nowrap">
-                      {row.trackId}
-                      <span className="ml-2 text-[#64748B] dark:text-[#94A3B8] font-normal">
-                        {row.callsign}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-[12px] tabular-nums text-[#0F172A] dark:text-[#E2E8F0] whitespace-nowrap">
-                      {row.timestampUtc} UTC
-                    </td>
-                    <td className="px-4 py-3 text-[#0F172A] dark:text-[#E2E8F0] whitespace-nowrap">
-                      {row.aircraftType}
-                    </td>
-                    <td className="px-4 py-3 text-[#475569] dark:text-[#CBD5E1] whitespace-nowrap">
-                      {row.operation}
-                      <span className="ml-1.5 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                        · {row.runway}
-                      </span>
-                    </td>
-                    <td
-                      className={`px-4 py-3 font-medium whitespace-nowrap ${qualityTextClass(
-                        row.touchdownQuality
-                      )}`}
-                    >
-                      {row.touchdownQuality}
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono text-[12px] font-medium tabular-nums text-[#0F172A] dark:text-[#F8FAFC] whitespace-nowrap">
-                      {row.rotSec.toFixed(1)}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap">
-                      <ProvenanceBadge source={row.source} />
-                    </td>
-                    <td className={`px-4 py-3 whitespace-nowrap ${statusTextClass(row.status)}`}>
-                      {row.status}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Client-side pagination */}
-      {filtered.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-          <span className="font-mono tabular-nums">
-            Showing {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} of{' '}
-            {filtered.length}
-          </span>
-          <div className="inline-flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 font-medium text-[#0F172A] disabled:opacity-40 hover:bg-slate-50 dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC] cursor-pointer disabled:cursor-not-allowed"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              Prev
-            </button>
-            <span className="px-2 font-mono tabular-nums">
-              {safePage} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 font-medium text-[#0F172A] disabled:opacity-40 hover:bg-slate-50 dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#F8FAFC] cursor-pointer disabled:cursor-not-allowed"
-            >
-              Next
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
+      {flight.timeline.length > 0 && (
+        <div className="border-t border-[#E2E8F0] pt-2.5 dark:border-[#1E293B]">
+          <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
+            Milestone Timeline
+          </div>
+          <div className="space-y-1">
+            {flight.timeline.map((step, i) => (
+              <div
+                key={`${step.timeUtc}-${i}`}
+                className="flex items-baseline justify-between gap-2 text-[11px]"
+              >
+                <span className="font-medium text-[#172033] dark:text-[#E2E8F0]">
+                  {step.label}: <span className="font-normal text-[#64748B]">{step.detail}</span>
+                </span>
+                <span className="shrink-0 font-mono text-[10px] text-[#64748B] tabular-nums">
+                  {step.timeUtc}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
       )}
 
-      {/* Slide-over detail drawer */}
-      {selected && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Movement details for ${selected.trackId}`}
+      <div className="flex items-center justify-between border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]">
+        <span
+          className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusPill(
+            flight.status
+          )}`}
         >
+          STATUS: {flight.status.toUpperCase()}
+        </span>
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            aria-label="Close detail drawer"
-            onClick={() => setSelected(null)}
-            className="fixed inset-0 bg-slate-950/45 backdrop-blur-[1px]"
+            onClick={() => void handleCopyRow(flight, 'csv')}
+            className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+          >
+            {copiedFormat === 'csv' ? (
+              <Check className="h-3 w-3 text-[#16A36A]" />
+            ) : (
+              <Copy className="h-3 w-3 text-[#64748B]" />
+            )}
+            CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyRow(flight, 'json')}
+            className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+          >
+            {copiedFormat === 'json' ? (
+              <Check className="h-3 w-3 text-[#16A36A]" />
+            ) : (
+              <Copy className="h-3 w-3 text-[#64748B]" />
+            )}
+            JSON
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-base font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              Flight &amp; Detection Archive
+            </h1>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Searchable log of CV detection snapshots, completed tracks, and baseline movements.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 self-start rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#172033] transition hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+          >
+            <Download className="h-3.5 w-3.5 text-[#2563EB]" />
+            Export Filtered CSV ({filtered.length})
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search Track ID, callsign, aircraft type, taxiway..."
+              aria-label="Search recording archive"
+              className="w-full rounded-md border border-[#E2E8F0] bg-[#F4F6F9] py-1.5 pl-8 pr-3 text-xs text-[#172033] placeholder-[#64748B] focus:border-[#2563EB] focus:outline-none dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+            />
+          </div>
+
+          <input
+            type="date"
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            aria-label="Filter archive by UTC date"
+            className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-2.5 py-1.5 font-mono text-xs text-[#172033] focus:border-[#2563EB] focus:outline-none dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
           />
 
-          <div className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[#E2E8F0] bg-[#FFFFFF] shadow-xl dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-4 dark:border-[#1E293B]">
-              <div>
-                <div className="flex items-center gap-2 font-mono text-[12px] font-medium text-[#2563EB] dark:text-[#60A5FA] tabular-nums">
-                  <span>{selected.trackId} · {selected.callsign}</span>
-                  <ProvenanceBadge source={selected.source} />
-                </div>
-                <h2 className="mt-0.5 text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  {selected.aircraftType} — {selected.operation}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelected(null)}
-                aria-label="Close drawer"
-                className="flex h-8 w-8 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+          <select
+            aria-label="Filter archive by runway"
+            value={runwayFilter}
+            onChange={(e) => setRunwayFilter(e.target.value as RunwayFilter)}
+            className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-2.5 py-1.5 text-xs font-medium text-[#172033] focus:border-[#2563EB] focus:outline-none dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+          >
+            <option value="All">All Runways</option>
+            <option value="RWY 27L">RWY 27L</option>
+            <option value="RWY 09R">RWY 09R</option>
+          </select>
 
-            <div className="console-scroll flex-1 overflow-y-auto p-5 space-y-5">
-              {/* Snapshot preview with bounding box */}
-              <div>
-                <div className="mb-2 flex items-center justify-between text-[12px]">
-                  <span className="font-medium text-[#0F172A] dark:text-[#E2E8F0]">
-                    Capture Snapshot
-                  </span>
-                  <span className="font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                    {selected.timestampUtc} UTC · {Math.round(selected.confidence * 100)}% conf
-                  </span>
-                </div>
-                <div className="relative aspect-[16/9] w-full overflow-hidden rounded-md border border-[#E2E8F0] bg-[#0F172A] dark:border-[#334155]">
-                  <img
-                    src={snapshotSrc}
-                    alt={`Runway snapshot for ${selected.trackId}`}
-                    referrerPolicy="no-referrer"
-                    className="h-full w-full object-cover"
-                  />
-                  <div
-                    style={{
-                      left: `${selected.bboxSnapshot.x}%`,
-                      top: `${selected.bboxSnapshot.y}%`,
-                      width: `${selected.bboxSnapshot.w}%`,
-                      height: `${selected.bboxSnapshot.h}%`,
-                    }}
-                    className={`absolute border-2 ${
-                      selected.operation === 'Incursion'
-                        ? 'border-[#DC2626]'
-                        : 'border-[#2563EB]'
-                    }`}
-                  >
-                    <span
-                      className={`absolute -top-5 left-0 rounded-t px-1.5 py-0.5 font-mono text-[10px] font-medium text-white tabular-nums ${
-                        selected.operation === 'Incursion' ? 'bg-[#DC2626]' : 'bg-[#2563EB]'
-                      }`}
-                    >
-                      {selected.trackId}
+          <div className="flex flex-wrap items-center gap-1">
+            {FILTERS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+                  filter === key
+                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:border-[#3B82F6] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B] hover:text-[#172033] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]'
+                }`}
+              >
+                {key}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {flightsTruncated && (
+          <p className="font-mono text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+            Archive buffer capped at 500 records (oldest session entries rotated).
+          </p>
+        )}
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="min-w-0 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
+          {/* Mobile Cards */}
+          <div className="divide-y divide-[#E2E8F0] md:hidden dark:divide-[#1E293B]">
+            {pageRows.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#64748B]">
+                No recordings match the selected filters.
+              </div>
+            ) : (
+              pageRows.map((f) => (
+                <div key={f.id} className="space-y-2 p-3.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                        {f.trackId}
+                      </span>
+                      <ProvenanceBadge source={f.source ?? 'demo'} />
+                    </div>
+                    <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                      {f.timestampUtc} UTC
                     </span>
                   </div>
-                </div>
-              </div>
-
-              {/* Telemetry key-value grid */}
-              <div className="grid grid-cols-2 gap-3 border-y border-[#E2E8F0] py-4 dark:border-[#1E293B]">
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">Runway</div>
-                  <div className="mt-0.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    {selected.runway}
+                  <div className="text-[#172033] dark:text-[#E2E8F0]">
+                    {f.operation} · {f.callsign} ({f.aircraftType}) · {f.runway}
+                  </div>
+                  <div className="flex items-center justify-between pt-1">
+                    <span
+                      className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusPill(
+                        f.status
+                      )}`}
+                    >
+                      {f.status}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFlightId(f.id)}
+                      className="rounded border border-[#E2E8F0] bg-[#F4F6F9] px-2.5 py-1 text-[11px] font-medium text-[#2563EB] dark:border-[#1E293B] dark:bg-[#17243A]"
+                    >
+                      Review Details
+                    </button>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">ROT Duration</div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    <span>{selected.rotSec.toFixed(1)} sec</span>
-                    {selected.rotSec > 0 && selected.operation !== 'Incursion' && (
-                      <span
-                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                          selected.rotSec <= 50
-                            ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7]'
-                            : 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/35 dark:text-[#FCD34D]'
+              ))
+            )}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden overflow-x-auto md:block">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F4F6F9] text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]">
+                  <th className="px-3.5 py-2.5">Track ID</th>
+                  <th className="px-3.5 py-2.5">Timestamp UTC</th>
+                  <th className="px-3.5 py-2.5">Runway</th>
+                  <th className="px-3.5 py-2.5">Duration / ROT</th>
+                  <th className="px-3.5 py-2.5">Detection Summary</th>
+                  <th className="px-3.5 py-2.5">Status</th>
+                  <th className="px-3.5 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#1E293B]">
+                {pageRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-xs text-[#64748B]">
+                      No recordings match the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  pageRows.map((f) => {
+                    const isSelected = selectedFlightId === f.id;
+                    return (
+                      <tr
+                        key={f.id}
+                        onClick={() => setSelectedFlightId(f.id)}
+                        className={`cursor-pointer transition ${
+                          isSelected
+                            ? 'bg-[#EFF6FF]/70 dark:bg-[#1E3A8A]/25'
+                            : 'hover:bg-[#F4F6F9]/70 dark:hover:bg-[#17243A]/40'
                         }`}
                       >
-                        {selected.rotSec <= 50 ? 'SLA PASS' : 'SLA >50s'}
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    Max Ground Speed
-                  </div>
-                  <div className="mt-0.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    {selected.calibrated === false
-                      ? `~${selected.maxSpeedKt} est. (uncal)`
-                      : `${selected.maxSpeedKt} kt`}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">Exit / Phase</div>
-                  <div className="mt-0.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                    {selected.exitTaxiway}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    Touchdown Quality
-                  </div>
-                  <div
-                    className={`mt-0.5 text-[13px] font-medium ${qualityTextClass(
-                      selected.touchdownQuality
-                    )}`}
-                  >
-                    {selected.touchdownQuality}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">TDZ Offset</div>
-                  <div className="mt-0.5 font-mono text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    {selected.tdzOffsetM > 0
-                      ? selected.calibrated === false
-                        ? `~${selected.tdzOffsetM} m (est.)`
-                        : `${selected.tdzOffsetM} m`
-                      : '—'}
-                  </div>
-                </div>
-              </div>
+                        <td className="whitespace-nowrap px-3.5 py-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                              {f.trackId}
+                            </span>
+                            <ProvenanceBadge source={f.source ?? 'demo'} />
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                          {f.timestampUtc} UTC
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[#172033] dark:text-[#E2E8F0]">
+                          {f.runway}
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 font-mono font-medium text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                          {f.rotSec > 0 ? `${f.rotSec}s` : '—'}
+                        </td>
+                        <td className="px-3.5 py-2.5">
+                          <div className="font-medium text-[#172033] dark:text-[#F1F5F9]">
+                            {f.operation} · {f.callsign}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                            {f.aircraftType} · Exit {f.exitTaxiway} ·{' '}
+                            {Math.round(f.confidence * 100)}%
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5">
+                          <span
+                            className={`rounded border px-2 py-0.5 font-mono text-[10px] font-semibold ${statusPill(
+                              f.status
+                            )}`}
+                          >
+                            {f.status}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedFlightId(f.id);
+                            }}
+                            className="rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#2563EB] hover:bg-[#EFF6FF] dark:border-[#1E293B] dark:bg-[#17243A]"
+                          >
+                            Review
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
 
-              {selected.calibrated === false && (
-                <div className="rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[11px] leading-relaxed text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
-                  Speed and distance values are marked <strong>UNCALIBRATED</strong> because they derive from uncalibrated video pixels without camera homography.
-                </div>
-              )}
-
-              {/* Movement timeline */}
-              <div>
-                <h3 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Movement Timeline
-                </h3>
-                <ol className="mt-3 space-y-4">
-                  {selected.timeline.map((step, idx) => (
-                    <li key={`${step.timeUtc}-${idx}`} className="relative pl-5">
-                      <span
-                        className={`absolute left-0 top-1.5 h-2.5 w-2.5 rounded-full ${
-                          step.severity === 'critical'
-                            ? 'bg-[#DC2626]'
-                            : step.severity === 'caution'
-                            ? 'bg-[#D97706]'
-                            : 'bg-[#2563EB]'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                          {step.label}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                          {step.timeUtc} UTC
-                        </span>
-                      </div>
-                      <p className="mt-0.5 text-[12px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                        {step.detail}
-                      </p>
-                    </li>
-                  ))}
-                </ol>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 border-t border-[#E2E8F0] bg-[#F8FAFC] px-5 py-3 dark:border-[#1E293B] dark:bg-[#0B1120]">
-              <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                Export record
+          <div className="flex items-center justify-between border-t border-[#E2E8F0] px-4 py-2.5 text-xs text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
+            <span className="font-mono tabular-nums">
+              Showing {filtered.length === 0 ? 0 : pageStart + 1}–
+              {Math.min(pageStart + PAGE_SIZE, filtered.length)} of {filtered.length}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#172033] disabled:opacity-40 dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <span className="px-2 font-mono text-[11px] tabular-nums">
+                {safePage} / {totalPages}
               </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleCopyRecord('csv')}
-                  className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:bg-slate-50 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] cursor-pointer"
-                >
-                  {copiedMode === 'csv' ? <Check className="h-3 w-3 text-[#059669]" /> : <Copy className="h-3 w-3" />}
-                  {copiedMode === 'csv' ? 'Copied CSV' : 'Copy CSV'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleCopyRecord('json')}
-                  className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#0F172A] hover:bg-slate-50 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] cursor-pointer"
-                >
-                  {copiedMode === 'json' ? <Check className="h-3 w-3 text-[#059669]" /> : <Copy className="h-3 w-3" />}
-                  {copiedMode === 'json' ? 'Copied JSON' : 'Copy JSON'}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#172033] disabled:opacity-40 dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
             </div>
+          </div>
+        </div>
+
+        <aside
+          aria-label="Recording inspection panel"
+          className="hidden h-fit rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 xl:block dark:border-[#1E293B] dark:bg-[#0F172A]"
+        >
+          {selectedFlight ? (
+            renderDetailsContent(selectedFlight)
+          ) : (
+            <div className="flex flex-col items-center justify-center py-10 text-center">
+              <FileSpreadsheet className="mb-2 h-6 w-6 text-[#64748B]" />
+              <p className="text-xs font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                Recording Details Panel
+              </p>
+              <p className="mt-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                Select any row in the archive table to inspect its detection summary, frame snapshot, ROT SLA check, and export data.
+              </p>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {selectedFlight && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Recording details"
+          className="fixed inset-0 z-50 flex justify-end bg-[#0F172A]/40 xl:hidden"
+          onClick={() => setSelectedFlightId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="h-full w-full max-w-md overflow-y-auto border-l border-[#E2E8F0] bg-[#FFFFFF] p-4 shadow-xl dark:border-[#1E293B] dark:bg-[#0F172A]"
+          >
+            {renderDetailsContent(selectedFlight)}
           </div>
         </div>
       )}

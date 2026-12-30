@@ -50,24 +50,29 @@ export function Sidebar({
 
   const renderBrand = (isCollapsed: boolean) => (
     <div
-      className={`flex h-14 items-center border-b border-[#E2E8F0] dark:border-[#1E293B] ${
-        isCollapsed ? 'justify-center px-2' : 'justify-between px-4'
+      className={`flex h-12 items-center border-b border-white/10 ${
+        isCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
       }`}
     >
       <div className="flex items-center gap-2.5 min-w-0">
         <div
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#0F172A] text-white dark:bg-[#2563EB]"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2563EB] text-white"
           aria-hidden="true"
         >
-          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2">
-            <path d="M4 19L10.5 5H13.5L20 19" strokeLinecap="round" strokeLinejoin="round" />
+          <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.1">
+            <path d="M5 19L10.5 5H13.5L19 19" strokeLinecap="round" strokeLinejoin="round" />
             <path d="M12 7V11M12 14V18" strokeLinecap="round" strokeDasharray="1.5 2" />
           </svg>
         </div>
         {!isCollapsed && (
-          <span className="truncate text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC] whitespace-nowrap">
-            RunwayPulse
-          </span>
+          <div className="min-w-0">
+            <div className="truncate text-[14px] font-semibold tracking-tight text-white whitespace-nowrap">
+              RunwayPulse
+            </div>
+            <div className="truncate text-[10px] font-medium text-slate-400 whitespace-nowrap">
+              AI &amp; CV Surveillance
+            </div>
+          </div>
         )}
       </div>
 
@@ -76,7 +81,7 @@ export function Sidebar({
           type="button"
           onClick={onToggleCollapse}
           aria-label="Collapse sidebar"
-          className="hidden lg:flex h-7 w-7 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800 dark:hover:text-[#F8FAFC] transition-colors cursor-pointer"
+          className="hidden lg:flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
         >
           <PanelLeftClose className="h-4 w-4" />
         </button>
@@ -85,7 +90,7 @@ export function Sidebar({
   );
 
   const renderNav = (isCollapsed: boolean) => (
-    <nav className="flex-1 space-y-1 p-2.5" aria-label="Main navigation">
+    <nav className="flex-1 space-y-0.5 p-2" aria-label="Main navigation">
       {NAV_ITEMS.map((item) => {
         const Icon = item.icon;
         const isActive = activeView === item.id;
@@ -100,23 +105,23 @@ export function Sidebar({
             title={
               isCollapsed
                 ? showCount
-                  ? `${item.label} (${openAlertsCount} active alerts)`
+                  ? `${item.label} (${openAlertsCount} unresolved)`
                   : item.label
                 : undefined
             }
             aria-label={
               isCollapsed
                 ? showCount
-                  ? `${item.label}, ${openAlertsCount} active alerts`
+                  ? `${item.label}, ${openAlertsCount} unresolved alerts`
                   : item.label
                 : undefined
             }
             className={`group relative flex w-full items-center rounded-md text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-              isCollapsed ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2.5'
+              isCollapsed ? 'justify-center px-2 py-2' : 'justify-between px-3 py-2'
             } ${
               isActive
-                ? 'bg-[#EFF6FF] text-[#1D4ED8] dark:bg-[#1E293B] dark:text-[#60A5FA]'
-                : 'text-[#475569] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800/70 dark:hover:text-[#F1F5F9]'
+                ? 'bg-[#2563EB] text-white'
+                : 'text-slate-300 hover:bg-white/8 hover:text-white'
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
@@ -126,13 +131,17 @@ export function Sidebar({
             {isCollapsed && showCount && (
               <span
                 aria-hidden="true"
-                className="absolute right-1.5 top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#DC2626] px-1 font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
+                className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#DC4444] px-1 font-mono text-[9px] font-semibold leading-none text-white tabular-nums"
               >
                 {openAlertsCount > 99 ? '99+' : openAlertsCount}
               </span>
             )}
             {!isCollapsed && showCount && (
-              <span className="font-mono tabular-nums text-[11px] font-semibold text-[#DC2626] dark:text-[#F87171]">
+              <span
+                className={`rounded px-1.5 py-0.5 font-mono tabular-nums text-[10px] font-semibold ${
+                  isActive ? 'bg-white/20 text-white' : 'bg-[#DC4444] text-white'
+                }`}
+              >
                 {openAlertsCount}
               </span>
             )}
@@ -144,31 +153,30 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop slim collapsible sidebar */}
+      {/* Desktop Engineering Sidebar (#17243A) */}
       <aside
-        className={`hidden lg:flex flex-col shrink-0 border-r border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A] transition-[width] duration-200 ease-out ${
-          collapsed ? 'w-16' : 'w-56'
+        className={`hidden lg:flex flex-col shrink-0 bg-[#17243A] text-white border-r border-[#1E2E4A] transition-[width] duration-150 ${
+          collapsed ? 'w-14' : 'w-56'
         }`}
       >
         {renderBrand(collapsed)}
         {renderNav(collapsed)}
-        {collapsed && (
-          <div className="border-t border-[#E2E8F0] p-2.5 dark:border-[#1E293B]">
+        {collapsed ? (
+          <div className="border-t border-white/10 p-2">
             <button
               type="button"
               onClick={onToggleCollapse}
               aria-label="Expand sidebar"
-              className="flex w-full items-center justify-center rounded-md py-2 text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800 dark:hover:text-[#F8FAFC] transition-colors cursor-pointer"
+              className="flex w-full items-center justify-center rounded py-2 text-slate-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
             >
               <PanelLeftOpen className="h-4 w-4" />
             </button>
           </div>
-        )}
-        {!collapsed && (
-          <div className="border-t border-[#E2E8F0] px-4 py-3 text-[11px] text-[#64748B] dark:border-[#1E293B] dark:text-[#94A3B8]">
-            <div className="font-medium text-[#0F172A] dark:text-[#E2E8F0]">Tower Console</div>
-            <div className="mt-0.5 leading-snug text-[10px]">
-              Situational-awareness prototype · Not certified for primary ATC separation
+        ) : (
+          <div className="border-t border-white/10 px-3.5 py-3 text-[11px] text-slate-400">
+            <div className="font-medium text-slate-200">B.Tech AI &amp; DS Project</div>
+            <div className="mt-0.5 text-[10px] leading-snug text-slate-400">
+              Situational-awareness prototype · Not certified for primary ATC use
             </div>
           </div>
         )}
@@ -181,18 +189,18 @@ export function Sidebar({
             type="button"
             aria-label="Close navigation menu"
             onClick={onCloseMobile}
-            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
+            className="fixed inset-0 bg-[#172033]/55"
           />
-          <aside className="relative z-10 flex w-64 max-w-[80vw] flex-col border-r border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <div className="flex h-14 items-center justify-between border-b border-[#E2E8F0] px-4 dark:border-[#1E293B]">
+          <aside className="relative z-10 flex w-60 max-w-[80vw] flex-col bg-[#17243A] text-white border-r border-[#1E2E4A]">
+            <div className="flex h-12 items-center justify-between border-b border-white/10 px-3.5">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#0F172A] text-white dark:bg-[#2563EB]">
-                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2">
-                    <path d="M4 19L10.5 5H13.5L20 19" strokeLinecap="round" strokeLinejoin="round" />
+                <div className="flex h-7 w-7 items-center justify-center rounded-md bg-[#2563EB] text-white">
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.1">
+                    <path d="M5 19L10.5 5H13.5L19 19" strokeLinecap="round" strokeLinejoin="round" />
                     <path d="M12 7V11M12 14V18" strokeLinecap="round" strokeDasharray="1.5 2" />
                   </svg>
                 </div>
-                <span className="text-[15px] font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
+                <span className="text-[14px] font-semibold tracking-tight text-white">
                   RunwayPulse
                 </span>
               </div>
@@ -200,7 +208,7 @@ export function Sidebar({
                 type="button"
                 onClick={onCloseMobile}
                 aria-label="Close menu"
-                className="flex h-8 w-8 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 dark:text-[#94A3B8] dark:hover:bg-slate-800"
+                className="flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>

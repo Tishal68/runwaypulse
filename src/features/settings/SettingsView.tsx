@@ -1,31 +1,43 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Camera,
   Check,
   CheckCircle2,
   Compass,
   Copy,
+  Crosshair,
   Loader2,
+  Monitor,
   RefreshCw,
-  Server,
+  RotateCcw,
   SlidersHorizontal,
   XCircle,
 } from 'lucide-react';
+import { RUNWAY_GEOMETRIES } from '../../data/seedData';
 import {
   fetchModelStatus,
   testBackendConnection,
   type BackendModelStatus,
 } from '../../services/backendClient';
 import type {
+  CalibrationPoint,
   ConnectionTestResult,
   DetectorSettings,
   MonitoringState,
   OperatingMode,
+  OverlayConfig,
+  RunwayCalibration,
   RunwayId,
 } from '../../types/aviation';
 import { DEFAULT_DETECTOR_SETTINGS } from '../../utils/cvTracker';
-import { isInsecureRemoteHttp, validateBackendUrl } from '../../utils/validators';
+import {
+  isInsecureRemoteHttp,
+  safeParseJson,
+  validateBackendUrl,
+  validateRunwayCalibration,
+} from '../../utils/validators';
 
 export interface SystemDiagnosticSnapshot {
   activeRunway: RunwayId;
@@ -56,10 +68,53 @@ interface SettingsViewProps {
   onResetSimulation: () => void;
   detectorSettings: DetectorSettings;
   onUpdateDetectorSettings: (next: DetectorSettings) => void;
+  overlays?: OverlayConfig;
+  onToggleOverlay?: (key: keyof OverlayConfig) => void;
+  activeRunway?: RunwayId;
+  onSelectRunway?: (runway: RunwayId) => void;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
   diagnosticSnapshot?: SystemDiagnosticSnapshot;
 }
 
-type SettingsTab = 'connection' | 'tuning' | 'diagnostics';
+type SettingsTab =
+  | 'camera'
+  | 'detection'
+  | 'tracking'
+  | 'runway'
+  | 'display';
+
+function parseDefaultCalibration(runway: RunwayId): RunwayCalibration {
+  const geom = RUNWAY_GEOMETRIES[runway];
+  const roiPoints: CalibrationPoint[] = geom.roiPolygon
+    .trim()
+    .split(/\s+/)
+    .map((pair) => {
+      const [xs, ys] = pair.split(',');
+      return { x: Number(xs), y: Number(ys) };
+    });
+  return {
+    roiPoints,
+    tdzTop: { x: geom.tdzLine.x1, y: geom.tdzLine.y1 },
+    tdzBottom: { x: geom.tdzLine.x2, y: geom.tdzLine.y2 },
+  };
+}
+
+function readStoredCalibration(runway: RunwayId): {
+  cal: RunwayCalibration;
+  isCustom: boolean;
+} {
+  try {
+    const raw = localStorage.getItem(`runwaypulse.cal.${runway}`);
+    const parsed = validateRunwayCalibration(safeParseJson(raw));
+    if (parsed) return { cal: parsed, isCustom: true };
+  } catch {
+    // Fallback below
+  }
+  return { cal: parseDefaultCalibration(runway), isCustom: false };
+}
 
 export function SettingsView({
   operatingMode,
@@ -72,362 +127,326 @@ export function SettingsView({
   onResetSimulation,
   detectorSettings,
   onUpdateDetectorSettings,
+  overlays,
+  onToggleOverlay,
+  activeRunway = 'RWY 27L',
+  onSelectRunway,
+  sidebarCollapsed = false,
+  onToggleSidebar,
+  darkMode = false,
+  onToggleDarkMode,
   diagnosticSnapshot,
 }: SettingsViewProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>('connection');
+  const [activeTab, setActiveTab] = useState<SettingsTab>('camera');
   const [urlInput, setUrlInput] = useState(backendUrl);
+  const [urlError, setUrlError] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
-  const [validationError, setValidationError] = useState<string | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [confirmResetDemo, setConfirmResetDemo] = useState(false);
   const [copiedDiag, setCopiedDiag] = useState(false);
+  const [calRefreshTick, setCalRefreshTick] = useState(0);
 
-  const handleSaveAndTest = async () => {
-    const check = validateBackendUrl(urlInput);
-    if (!check.valid) {
-      setValidationError(check.error ?? 'Invalid URL');
-      onUpdateBackendStatus(null, null);
+  const showInsecureHttpWarning = useMemo(() => isInsecureRemoteHttp(urlInput), [urlInput]);
+
+  const storedCalibration = useMemo(
+    () => {
+      void calRefreshTick;
+      return readStoredCalibration(activeRunway);
+    },
+    [activeRunway, calRefreshTick]
+  );
+
+  const handleSaveUrl = async () => {
+    const res = validateBackendUrl(urlInput);
+    if (!res.valid) {
+      setUrlError(res.error ?? 'Invalid backend URL.');
       return;
     }
-    setValidationError(null);
-    onSaveBackendUrl(check.normalized);
+    setUrlError(null);
+    onSaveBackendUrl(res.normalized);
+    setUrlInput(res.normalized);
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 1800);
+
     setTesting(true);
-    const res = await testBackendConnection(check.normalized);
-    const mStatus = res.ok ? await fetchModelStatus(check.normalized) : null;
+    const [connRes, mStatus] = await Promise.all([
+      testBackendConnection(res.normalized),
+      fetchModelStatus(res.normalized),
+    ]);
+    onUpdateBackendStatus(connRes, mStatus);
     setTesting(false);
-    onUpdateBackendStatus(res, mStatus);
   };
 
-  const handleCopyDiagnostic = () => {
-    if (!navigator.clipboard) return;
-    const payload = {
-      timestampUtc: diagnosticSnapshot?.utcClock ?? new Date().toISOString().slice(11, 19),
-      activeRunway: diagnosticSnapshot?.activeRunway ?? 'RWY 27L',
+  const handleResetRunwayCal = (runway: RunwayId) => {
+    const defCal = parseDefaultCalibration(runway);
+    try {
+      localStorage.setItem(`runwaypulse.cal.${runway}`, JSON.stringify(defCal));
+    } catch {
+      // Ignore quota errors
+    }
+    setCalRefreshTick((t) => t + 1);
+    window.dispatchEvent(
+      new CustomEvent('runwaypulse:calibration-updated', { detail: { runway } })
+    );
+  };
+
+  const handleCopyDiagnostics = async () => {
+    const report = {
+      capturedAtUtc: diagnosticSnapshot?.utcClock ?? new Date().toISOString().slice(11, 19),
       operatingMode,
+      activeRunway: diagnosticSnapshot?.activeRunway ?? activeRunway,
       monitoringState: diagnosticSnapshot?.monitoringState ?? 'UNKNOWN',
       backendUrl,
-      connectionOk: testResult?.ok ?? null,
-      latencyMs: diagnosticSnapshot?.latencyMs ?? 0,
       fps: diagnosticSnapshot?.fps ?? 0,
-      onnxLoaded: modelStatus?.loaded ?? null,
-      onnxProvider: modelStatus?.provider ?? null,
-      onnxModelPath: modelStatus?.modelPath ?? null,
+      latencyMs: diagnosticSnapshot?.latencyMs ?? 0,
+      backendConnected: Boolean(testResult?.ok),
+      modelLoaded: Boolean(modelStatus?.loaded),
+      modelProvider: modelStatus?.provider ?? 'N/A',
       detectorSettings,
       buffers: diagnosticSnapshot?.buffers ?? null,
     };
-    void navigator.clipboard.writeText(JSON.stringify(payload, null, 2)).then(() => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
       setCopiedDiag(true);
       window.setTimeout(() => setCopiedDiag(false), 1800);
-    }).catch(() => {});
+    } catch {
+      // Clipboard unavailable
+    }
   };
 
-  const TABS: Array<{ id: SettingsTab; label: string; icon: typeof Server }> = [
-    { id: 'connection', label: 'Connection & Mode', icon: Server },
-    { id: 'tuning', label: 'Model & CV Tuning', icon: SlidersHorizontal },
-    { id: 'diagnostics', label: 'Calibration & Diagnostics', icon: Activity },
+  const tabs: { id: SettingsTab; label: string; icon: typeof Camera }[] = [
+    { id: 'camera', label: 'Camera Configuration', icon: Camera },
+    { id: 'detection', label: 'Detection Settings', icon: SlidersHorizontal },
+    { id: 'tracking', label: 'Tracking Settings', icon: Crosshair },
+    { id: 'runway', label: 'Runway Configuration', icon: Compass },
+    { id: 'display', label: 'Display Preferences', icon: Monitor },
   ];
 
   return (
-    <div className="max-w-3xl space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
-            Settings
-          </h1>
-          <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-            Configure the dual-mode CV engine, FastAPI + YOLO11m ONNX connector, calibration, and diagnostics.
-          </p>
-        </div>
-      </div>
-
-      {/* Segmented Settings Tabs */}
-      <div
-        className="flex flex-wrap items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-1 dark:border-[#1E293B] dark:bg-[#0F172A]"
-        role="tablist"
-        aria-label="Settings sections"
-      >
-        {TABS.map((t) => {
-          const Icon = t.icon;
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setActiveTab(t.id)}
-              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-2 text-[12px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                active
-                  ? 'bg-[#0F172A] text-white dark:bg-[#2563EB]'
-                  : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9]'
+    <div className="space-y-4">
+      {/* Header */}
+      <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-base font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              System &amp; CV Configuration
+            </h1>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Configure video sources, YOLO11m / TF.js detection thresholds, tracking stability, ROI geometry, and display preferences.
+            </p>
+          </div>
+          {testResult && (
+            <div
+              className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${
+                testResult.ok
+                  ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40 dark:text-[#4ADE80]'
+                  : 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#F87171]'
               }`}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              {t.label}
-            </button>
-          );
-        })}
+              {testResult.ok ? (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              ) : (
+                <XCircle className="h-3.5 w-3.5" />
+              )}
+              <span className="font-mono">
+                {testResult.ok
+                  ? `FastAPI Online (${testResult.latencyMs ?? '—'}ms)`
+                  : 'Backend Offline'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* 5 Configuration Section Tabs */}
+        <div
+          role="tablist"
+          aria-label="Settings sections"
+          className="mt-4 flex flex-wrap gap-1.5 border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]"
+        >
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                role="tab"
+                type="button"
+                aria-selected={active}
+                onClick={() => setActiveTab(tab.id)}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
+                  active
+                    ? 'border-[#2563EB] bg-[#2563EB] text-[#FFFFFF]'
+                    : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Tab 1: Connection & Mode */}
-      {activeTab === 'connection' && (
-        <div className="space-y-5" role="tabpanel">
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-              Video &amp; Telemetry Mode
+      {/* Tab 1: Camera Configuration */}
+      {activeTab === 'camera' && (
+        <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div>
+            <h2 className="text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              Video Source &amp; Backend Connection
             </h2>
-            <p className="mt-1 text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-              Choose standalone browser CV or stream video frames/RTSP telemetry through your FastAPI + YOLO11m ONNX server.
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Select whether frames are analyzed locally in browser (TF.js COCO-SSD + Motion) or streamed through your FastAPI ONNX/RTSP server.
             </p>
+          </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => onChangeMode('simulation')}
-                aria-pressed={operatingMode === 'simulation'}
-                className={`rounded-md border p-4 text-left transition-colors cursor-pointer ${
-                  operatingMode === 'simulation'
-                    ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E293B]'
-                    : 'border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#0B1120] dark:hover:bg-[#1E293B]/60'
-                }`}
-              >
-                <div className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Local Video CV (Browser)
-                </div>
-                <p className="mt-1 text-[12px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                  Runs real-time TensorFlow.js COCO-SSD (with motion fallback) directly on any uploaded MP4, WebM, MOV, M4V, or MKV clip.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onChangeMode('backend')}
-                aria-pressed={operatingMode === 'backend'}
-                className={`rounded-md border p-4 text-left transition-colors cursor-pointer ${
-                  operatingMode === 'backend'
-                    ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E293B]'
-                    : 'border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#0B1120] dark:hover:bg-[#1E293B]/60'
-                }`}
-              >
-                <div className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Live FastAPI Backend
-                </div>
-                <p className="mt-1 text-[12px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
-                  Routes uploaded videos &amp; RTSP telemetry through your FastAPI + YOLO11m ONNX instance with WebSocket sync.
-                </p>
-              </button>
-            </div>
-          </section>
-
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <div className="flex items-center gap-2">
-              <Server className="h-4 w-4 text-[#64748B] dark:text-[#94A3B8]" aria-hidden="true" />
-              <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                FastAPI Backend Connector
-              </h2>
-            </div>
-
-            <div className="mt-4">
-              <label
-                htmlFor="backend-api-url"
-                className="block text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]"
-              >
-                Backend API URL
-              </label>
-              <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="backend-api-url"
-                  type="url"
-                  value={urlInput}
-                  onChange={(e) => {
-                    setUrlInput(e.target.value);
-                    setValidationError(null);
-                  }}
-                  placeholder="http://127.0.0.1:8000"
-                  className="flex-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 font-mono text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0B1120] dark:text-[#F8FAFC]"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveAndTest}
-                  disabled={testing}
-                  className="inline-flex items-center justify-center gap-2 rounded-md bg-[#0F172A] px-4 py-2 text-[13px] font-medium text-white hover:bg-[#1E293B] disabled:opacity-60 dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                >
-                  {testing && <Loader2 className="h-4 w-4 animate-spin" />}
-                  {testing ? 'Testing...' : 'Test Connection'}
-                </button>
-              </div>
-              {validationError && (
-                <p className="mt-2 text-[12px] text-[#DC2626] dark:text-[#F87171]">
-                  {validationError}
-                </p>
-              )}
-              {!validationError && isInsecureRemoteHttp(urlInput) && (
-                <div className="mt-2.5 flex items-start gap-2 rounded-md border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[12px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    Plaintext <span className="font-mono">http://</span> detected for a non-localhost host. Prefer{' '}
-                    <span className="font-mono">https://</span> (and <span className="font-mono">wss://</span>) for remote airside monitoring backends.
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => onChangeMode('simulation')}
+              className={`rounded-lg border p-3.5 text-left transition ${
+                operatingMode === 'simulation'
+                  ? 'border-[#2563EB] bg-[#EFF6FF]/60 dark:border-[#3B82F6] dark:bg-[#1E3A8A]/25'
+                  : 'border-[#E2E8F0] bg-[#F4F6F9]/50 hover:border-[#CBD5E1] dark:border-[#1E293B] dark:bg-[#17243A]/40'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                  Local Browser CV (Upload Video)
+                </span>
+                {operatingMode === 'simulation' && (
+                  <span className="rounded bg-[#2563EB] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FFFFFF]">
+                    ACTIVE
                   </span>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Zero-backend mode. Upload MP4, WebM, MOV, or AVI files directly in Live Monitor; COCO-SSD loads lazily on demand.
+              </p>
+            </button>
 
-            {testResult && (
-              <div
-                role="status"
-                className={`mt-4 flex items-start gap-2.5 rounded-md border p-3 text-[12px] ${
-                  testResult.ok
-                    ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46] dark:border-[#065F46] dark:bg-[#064E3B]/30 dark:text-[#6EE7B7]'
-                    : 'border-[#FECACA] bg-[#FEF2F2] text-[#991B1B] dark:border-[#991B1B] dark:bg-[#7F1D1D]/30 dark:text-[#FCA5A5]'
-                }`}
+            <button
+              type="button"
+              onClick={() => onChangeMode('backend')}
+              className={`rounded-lg border p-3.5 text-left transition ${
+                operatingMode === 'backend'
+                  ? 'border-[#0F9D91] bg-[#F0FDFA]/60 dark:border-[#14B8A6] dark:bg-[#134E4A]/30'
+                  : 'border-[#E2E8F0] bg-[#F4F6F9]/50 hover:border-[#CBD5E1] dark:border-[#1E293B] dark:bg-[#17243A]/40'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                  Live FastAPI Backend (YOLO11m + RTSP)
+                </span>
+                {operatingMode === 'backend' && (
+                  <span className="rounded bg-[#0F9D91] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FFFFFF]">
+                    ACTIVE
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Routes frames or RTSP feeds to your Python FastAPI server running custom-trained YOLO11m (`best.onnx`), SAHI tiling, and WebSocket telemetry.
+              </p>
+            </button>
+          </div>
+
+          <div className="space-y-2 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+            <label className="block text-xs font-medium text-[#172033] dark:text-[#E2E8F0]">
+              FastAPI Inference &amp; RTSP Base URL
+            </label>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <input
+                type="url"
+                value={urlInput}
+                onChange={(e) => {
+                  setUrlInput(e.target.value);
+                  if (urlError) setUrlError(null);
+                }}
+                placeholder="http://localhost:8000"
+                className="flex-1 rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-1.5 font-mono text-xs text-[#172033] focus:border-[#2563EB] focus:outline-none dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
+              />
+              <button
+                type="button"
+                disabled={testing}
+                onClick={() => void handleSaveUrl()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-[#FFFFFF] transition hover:bg-[#1D4ED8] disabled:opacity-50"
               >
-                {testResult.ok ? (
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                {testing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : savedNotice ? (
+                  <Check className="h-3.5 w-3.5" />
                 ) : (
-                  <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <RefreshCw className="h-3.5 w-3.5" />
                 )}
-                <span>{testResult.message}</span>
-              </div>
-            )}
-
-            {modelStatus && (
-              <div className="mt-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-[12px] dark:border-[#334155] dark:bg-[#0B1120]">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                    ONNX Detector: {modelStatus.loaded ? 'Loaded' : 'Unavailable'}
-                  </span>
-                  {modelStatus.provider && (
-                    <span className="rounded bg-[#DBEAFE] px-1.5 py-0.5 font-mono text-[11px] text-[#1D4ED8] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]">
-                      {modelStatus.provider}
-                    </span>
-                  )}
-                </div>
-                {modelStatus.modelPath && (
-                  <div className="mt-1 font-mono text-[11px] text-[#475569] dark:text-[#94A3B8] break-all">
-                    {modelStatus.modelPath} ({modelStatus.inputSize[0]}×{modelStatus.inputSize[1]})
-                  </div>
-                )}
-                {modelStatus.evalReport && (
-                  <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-[#0F172A] dark:text-[#E2E8F0]">
-                    {typeof modelStatus.evalReport.map50 === 'number' && (
-                      <span>mAP@50: {(modelStatus.evalReport.map50 * 100).toFixed(2)}%</span>
-                    )}
-                    {typeof modelStatus.evalReport.map50_95 === 'number' && (
-                      <span>mAP@50-95: {(modelStatus.evalReport.map50_95 * 100).toFixed(2)}%</span>
-                    )}
-                    {modelStatus.evalReport.split && (
-                      <span className="text-[#64748B] dark:text-[#94A3B8]">
-                        split: {modelStatus.evalReport.split}
-                      </span>
-                    )}
-                  </div>
-                )}
-                <p className="mt-1.5 text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-                  {modelStatus.scopeNote}
-                </p>
-              </div>
-            )}
-
-            <div className="mt-5 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
-              <h3 className="text-[12px] font-semibold text-[#0F172A] dark:text-[#E2E8F0]">
-                Expected Backend Endpoints
-              </h3>
-              <dl className="mt-2.5 space-y-2 font-mono text-[12px]">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/stream</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    MJPEG annotated runway video stream
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">WS /ws/telemetry</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    Real-time Track IDs, ROT timers, latency, FPS
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/flights</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    Archived flight movements JSON array
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/alerts</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    FOD, wildlife, and incursion alert records
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">POST /api/runways/:id/calibrate</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    4-point DLT homography calibration (pixel → meters)
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/adsb/nearby</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    Optional ADS-B feed (dump1090 / OpenSky)
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /api/model/status</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    ONNX model readiness, provider, eval metrics &amp; classes
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">POST /api/detect/image</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    Run real YOLO11m ONNX (+ optional SAHI) on an uploaded frame
-                  </dd>
-                </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <dt className="text-[#2563EB] dark:text-[#60A5FA]">GET /metrics</dt>
-                  <dd className="font-sans text-[#64748B] dark:text-[#94A3B8]">
-                    Prometheus telemetry, FPS, latency &amp; WS metrics
-                  </dd>
-                </div>
-              </dl>
+                {testing ? 'Testing...' : savedNotice ? 'Saved' : 'Save & Test Connection'}
+              </button>
             </div>
-          </section>
-        </div>
+            {urlError && (
+              <p className="text-xs font-medium text-[#DC4444]" role="alert">
+                {urlError}
+              </p>
+            )}
+            {showInsecureHttpWarning && (
+              <div className="flex items-start gap-2 rounded-md border border-[#FCD34D] bg-[#FFFBEB] px-3 py-2 text-xs text-[#92400E] dark:border-[#78350F] dark:bg-[#451A03]/30 dark:text-[#FDE68A]">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
+                <span>
+                  Non-localhost <code className="font-mono">http://</code> endpoint detected. Use HTTPS/WSS in remote deployments to avoid browser mixed-content blocks.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {testResult && (
+            <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/70 p-3 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="font-medium text-[#172033] dark:text-[#F1F5F9]">
+                Connection Check: {testResult.message}
+              </div>
+              {testResult.endpoints && (
+                <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-[#64748B]">
+                  <span>/health: {testResult.endpoints.health ? 'OK' : 'FAIL'}</span>
+                  <span>/api/flights: {testResult.endpoints.flights ? 'OK' : 'FAIL'}</span>
+                  <span>/api/alerts: {testResult.endpoints.alerts ? 'OK' : 'FAIL'}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
       )}
 
-      {/* Tab 2: Model & CV Tuning */}
-      {activeTab === 'tuning' && (
-        <section
-          role="tabpanel"
-          className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
+      {/* Tab 2: Detection Settings */}
+      {activeTab === 'detection' && (
+        <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#1E293B]">
             <div>
-              <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                CV Detector Accuracy &amp; Debounce Defaults
+              <h2 className="text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                Object Detection Model &amp; Thresholds
               </h2>
-              <p className="mt-0.5 text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                Saved locally and synced immediately with the Live Monitor Tuning popover.
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Tune classification sensitivity, non-max suppression IoU, and pixel-delta motion threshold.
               </p>
             </div>
             <button
               type="button"
               onClick={() => onUpdateDetectorSettings(DEFAULT_DETECTOR_SETTINGS)}
-              className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-xs font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]"
             >
+              <RotateCcw className="h-3.5 w-3.5" />
               Restore Defaults
             </button>
           </div>
 
-          <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Minimum Confidence</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="space-y-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="flex justify-between text-xs font-medium">
+                <span className="text-[#172033] dark:text-[#E2E8F0]">Confidence Threshold</span>
+                <span className="font-mono font-semibold text-[#2563EB] tabular-nums">
                   {Math.round(detectorSettings.confidenceThreshold * 100)}%
                 </span>
               </div>
               <input
                 type="range"
-                min={0.15}
-                max={0.85}
-                step={0.01}
+                min="0.15"
+                max="0.85"
+                step="0.05"
                 value={detectorSettings.confidenceThreshold}
                 onChange={(e) =>
                   onUpdateDetectorSettings({
@@ -435,22 +454,25 @@ export function SettingsView({
                     confidenceThreshold: Number(e.target.value),
                   })
                 }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                className="w-full accent-[#2563EB]"
               />
-            </label>
+              <p className="text-[11px] text-[#64748B]">
+                Minimum detection score required before rendering boxes or creating tracklets.
+              </p>
+            </div>
 
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>NMS IoU Suppression</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+            <div className="space-y-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="flex justify-between text-xs font-medium">
+                <span className="text-[#172033] dark:text-[#E2E8F0]">NMS IoU Threshold</span>
+                <span className="font-mono font-semibold text-[#2563EB] tabular-nums">
                   {detectorSettings.nmsIouThreshold.toFixed(2)}
                 </span>
               </div>
               <input
                 type="range"
-                min={0.2}
-                max={0.75}
-                step={0.01}
+                min="0.20"
+                max="0.75"
+                step="0.05"
                 value={detectorSettings.nmsIouThreshold}
                 onChange={(e) =>
                   onUpdateDetectorSettings({
@@ -458,45 +480,25 @@ export function SettingsView({
                     nmsIouThreshold: Number(e.target.value),
                   })
                 }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                className="w-full accent-[#2563EB]"
               />
-            </label>
+              <p className="text-[11px] text-[#64748B]">
+                Overlap suppression cutoff to merge duplicate overlapping bounding boxes.
+              </p>
+            </div>
 
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Incursion Confirmation Frames</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {detectorSettings.incursionConfirmFrames} frames
-                </span>
-              </div>
-              <input
-                type="range"
-                min={2}
-                max={8}
-                step={1}
-                value={detectorSettings.incursionConfirmFrames}
-                onChange={(e) =>
-                  onUpdateDetectorSettings({
-                    ...detectorSettings,
-                    incursionConfirmFrames: Number(e.target.value),
-                  })
-                }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-              />
-            </label>
-
-            <label className="block">
-              <div className="flex items-center justify-between text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                <span>Motion Difference Threshold</span>
-                <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
+            <div className="space-y-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="flex justify-between text-xs font-medium">
+                <span className="text-[#172033] dark:text-[#E2E8F0]">Motion Diff Threshold</span>
+                <span className="font-mono font-semibold text-[#2563EB] tabular-nums">
                   {detectorSettings.motionDiffThreshold}
                 </span>
               </div>
               <input
                 type="range"
-                min={18}
-                max={55}
-                step={1}
+                min="18"
+                max="55"
+                step="1"
                 value={detectorSettings.motionDiffThreshold}
                 onChange={(e) =>
                   onUpdateDetectorSettings({
@@ -504,169 +506,424 @@ export function SettingsView({
                     motionDiffThreshold: Number(e.target.value),
                   })
                 }
-                className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
+                className="w-full accent-[#2563EB]"
               />
-            </label>
-
-            <div>
-              <span className="block text-[12px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                Browser COCO-SSD Backbone
-              </span>
-              <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-1 dark:border-[#334155] dark:bg-[#0B1120]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateDetectorSettings({ ...detectorSettings, modelBase: 'lite_mobilenet_v2' })
-                  }
-                  className={`rounded px-2 py-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
-                    detectorSettings.modelBase === 'lite_mobilenet_v2'
-                      ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
-                  }`}
-                >
-                  Fast (MobileNet Lite)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateDetectorSettings({ ...detectorSettings, modelBase: 'mobilenet_v2' })
-                  }
-                  className={`rounded px-2 py-1.5 text-[12px] font-medium transition-colors cursor-pointer ${
-                    detectorSettings.modelBase === 'mobilenet_v2'
-                      ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                      : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
-                  }`}
-                >
-                  Accurate (MobileNet v2)
-                </button>
-              </div>
+              <p className="text-[11px] text-[#64748B]">
+                Luminance delta cutoff used by the optical/frame-diff fallback detector.
+              </p>
             </div>
 
-            <label className="flex items-center justify-between gap-3 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 cursor-pointer dark:border-[#334155] dark:bg-[#0B1120]">
-              <div>
-                <div className="text-[12px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                  Auto-Capture Confirmed Incursions
-                </div>
-                <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  Saves timestamped JPEG evidence to Archive &amp; Safety Queue
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                checked={detectorSettings.autoCaptureIncursions}
+            <div className="space-y-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <label className="block text-xs font-medium text-[#172033] dark:text-[#E2E8F0]">
+                Browser CV Backbone (`@tensorflow-models/coco-ssd`)
+              </label>
+              <select
+                value={detectorSettings.modelBase}
                 onChange={(e) =>
                   onUpdateDetectorSettings({
                     ...detectorSettings,
-                    autoCaptureIncursions: e.target.checked,
+                    modelBase: e.target.value as DetectorSettings['modelBase'],
                   })
                 }
-                className="h-4 w-4 accent-[#2563EB] cursor-pointer"
-              />
-            </label>
+                className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#172033] focus:border-[#2563EB] focus:outline-none dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0]"
+              >
+                <option value="lite_mobilenet_v2">Lite MobileNet v2 (Faster FPS)</option>
+                <option value="mobilenet_v2">MobileNet v2 (Higher Recall)</option>
+              </select>
+              <p className="text-[11px] text-[#64748B]">
+                Used in Local CV mode; lazy-loaded only after video upload.
+              </p>
+            </div>
+          </div>
+
+          {/* Backend ONNX Model Status Card */}
+          <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/70 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                Backend ONNX / YOLO11m Inspector
+              </span>
+              <span
+                className={`rounded px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                  modelStatus?.loaded
+                    ? 'bg-[#F0FDF4] text-[#16A36A] dark:bg-[#052E16]/40 dark:text-[#4ADE80]'
+                    : 'bg-[#FFFFFF] text-[#64748B] dark:bg-[#0F172A]'
+                }`}
+              >
+                {modelStatus?.loaded ? 'ONNX LOADED' : 'STANDBY / UNTESTED'}
+              </span>
+            </div>
+            {modelStatus ? (
+              <div className="mt-2 grid grid-cols-1 gap-1.5 font-mono text-[11px] text-[#64748B] sm:grid-cols-2 dark:text-[#94A3B8]">
+                <span>Model: {modelStatus.modelPath ?? 'N/A'}</span>
+                <span>Provider: {modelStatus.provider ?? 'N/A'}</span>
+                <span>Input Size: {modelStatus.inputSize.join('×')}</span>
+                <span>
+                  Eval mAP@50:{' '}
+                  {modelStatus.evalReport?.map50 !== undefined
+                    ? modelStatus.evalReport.map50.toFixed(3)
+                    : 'N/A'}
+                </span>
+                <span className="sm:col-span-2">{modelStatus.scopeNote}</span>
+              </div>
+            ) : (
+              <p className="mt-1 text-[11px] text-[#64748B]">
+                Test the backend connection under Camera Configuration to inspect loaded YOLO11m ONNX weights and validation metrics.
+              </p>
+            )}
           </div>
         </section>
       )}
 
-      {/* Tab 3: Calibration & System Diagnostics */}
-      {activeTab === 'diagnostics' && (
-        <div className="space-y-5" role="tabpanel">
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Compass className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" aria-hidden="true" />
-                <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Camera Homography &amp; Calibration Status
-                </h2>
-              </div>
-              <span className="rounded border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 font-mono text-[10px] font-medium text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/30 dark:text-[#FCD34D]">
-                UNCALIBRATED · PIXEL ESTIMATE
-              </span>
-            </div>
-            <p className="mt-2 text-[12px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-              Pixel-space velocity and TDZ offsets are estimates until 4-point runway geometry control points are mapped via{' '}
-              <span className="font-mono text-[#0F172A] dark:text-[#E2E8F0]">POST /api/runways/:id/calibrate</span>. Use <strong>Edit ROI</strong> on Live Monitor to align screen-space ROI &amp; Dep/TDZ tripwires locally.
+      {/* Tab 3: Tracking Settings */}
+      {activeTab === 'tracking' && (
+        <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div>
+            <h2 className="text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              Track Persistence &amp; Incursion Confirmation
+            </h2>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Control multi-frame persistence filters before elevating conflict warnings and saving safety evidence.
             </p>
-          </section>
+          </div>
 
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  System Diagnostics Snapshot
-                </h2>
-                <p className="mt-0.5 text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                  Copy sanitized state, model provider, and buffer metrics for troubleshooting or QA reports.
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div className="space-y-2 rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3.5 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="flex justify-between text-xs font-medium">
+                <span className="text-[#172033] dark:text-[#E2E8F0]">
+                  Incursion Confirmation Frames
+                </span>
+                <span className="font-mono font-semibold text-[#2563EB] tabular-nums">
+                  {detectorSettings.incursionConfirmFrames} frames
+                </span>
+              </div>
+              <input
+                type="range"
+                min="2"
+                max="8"
+                step="1"
+                value={detectorSettings.incursionConfirmFrames}
+                onChange={(e) =>
+                  onUpdateDetectorSettings({
+                    ...detectorSettings,
+                    incursionConfirmFrames: Number(e.target.value),
+                  })
+                }
+                className="w-full accent-[#2563EB]"
+              />
+              <p className="text-[11px] text-[#64748B]">
+                Consecutive detection cycles an object must persist inside a conflict zone before triggering an Incursion alert.
+              </p>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 p-3.5 dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-xs font-medium text-[#172033] dark:text-[#E2E8F0]">
+                    Auto-Capture Incursion Frames
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-[#64748B]">
+                    Automatically save annotated frame evidence into the FOD &amp; Wildlife safety queue when sustained runway conflict triggers.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={detectorSettings.autoCaptureIncursions}
+                  onChange={(e) =>
+                    onUpdateDetectorSettings({
+                      ...detectorSettings,
+                      autoCaptureIncursions: e.target.checked,
+                    })
+                  }
+                  aria-label="Auto-capture incursion frames"
+                  className="mt-1 h-4 w-4 accent-[#2563EB]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {overlays && onToggleOverlay && (
+            <div className="space-y-2 border-t border-[#E2E8F0] pt-4 dark:border-[#1E293B]">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+                Tracker Annotations
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => onToggleOverlay('showTracks')}
+                  aria-pressed={overlays.showTracks}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                    overlays.showTracks
+                      ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                      : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A]'
+                  }`}
+                >
+                  Show Tracking IDs &amp; Labels
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleOverlay('showVectors')}
+                  aria-pressed={overlays.showVectors}
+                  className={`rounded-md border px-3 py-1.5 text-xs font-medium ${
+                    overlays.showVectors
+                      ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                      : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A]'
+                  }`}
+                >
+                  Show Motion Vectors
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Tab 4: Runway Configuration */}
+      {activeTab === 'runway' && (
+        <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#1E293B]">
+            <div>
+              <h2 className="text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                Runway Corridor &amp; ROI Geometry ({activeRunway})
+              </h2>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Inspect normalized ROI polygon vertices (`1000×562.5`), Touchdown Zone line, and homography calibration state.
+              </p>
+            </div>
+            {onSelectRunway && (
+              <div className="flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-[#F4F6F9] p-0.5 dark:border-[#1E293B] dark:bg-[#17243A]">
+                {(['RWY 27L', 'RWY 09R'] as const).map((rwy) => (
+                  <button
+                    key={rwy}
+                    type="button"
+                    onClick={() => onSelectRunway(rwy)}
+                    className={`rounded px-2.5 py-1 font-mono text-xs font-semibold ${
+                      activeRunway === rwy
+                        ? 'bg-[#2563EB] text-[#FFFFFF]'
+                        : 'text-[#64748B] hover:text-[#172033]'
+                    }`}
+                  >
+                    {rwy}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                  ROI Polygon &amp; TDZ Line ({storedCalibration.isCustom ? 'Custom Saved' : 'Default'})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleResetRunwayCal(activeRunway)}
+                  className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset ROI Default
+                </button>
+              </div>
+              <div className="space-y-1.5 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                <div>
+                  Polygon Vertices:{' '}
+                  <span className="text-[#172033] dark:text-[#E2E8F0]">
+                    {storedCalibration.cal.roiPoints
+                      .map((p) => `(${Math.round(p.x)},${Math.round(p.y)})`)
+                      .join(' → ')}
+                  </span>
+                </div>
+                <div>
+                  TDZ Tripwire:{' '}
+                  <span className="text-[#172033] dark:text-[#E2E8F0]">
+                    ({Math.round(storedCalibration.cal.tdzTop.x)},{' '}
+                    {Math.round(storedCalibration.cal.tdzTop.y)}) &ndash; (
+                    {Math.round(storedCalibration.cal.tdzBottom.x)},{' '}
+                    {Math.round(storedCalibration.cal.tdzBottom.y)})
+                  </span>
+                </div>
+                <p className="pt-1 font-sans text-[11px]">
+                  Drag handles directly on the Live Monitor canvas using the{' '}
+                  <strong className="text-[#172033] dark:text-[#E2E8F0]">Edit ROI</strong>{' '}
+                  button underneath the video viewport.
                 </p>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                  4-Point Camera Homography
+                </span>
+                <span className="rounded border border-[#FCD34D] bg-[#FFFBEB] px-2 py-0.5 font-mono text-[10px] font-semibold text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FBBF24]">
+                  UNCALIBRATED
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                Pixel displacement speeds (`px/s`) and 2D schematic coordinates remain uncalibrated until a 4-point runway meter-plane homography matrix is registered against fixed airfield landmarks on the FastAPI backend.
+              </p>
+              {overlays && onToggleOverlay && (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleOverlay('showRoi')}
+                    aria-pressed={overlays.showRoi}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium ${
+                      overlays.showRoi
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+                        : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B]'
+                    }`}
+                  >
+                    Show ROI Polygon
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleOverlay('showTdz')}
+                    aria-pressed={overlays.showTdz}
+                    className={`rounded border px-2.5 py-1 text-[11px] font-medium ${
+                      overlays.showTdz
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB]'
+                        : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B]'
+                    }`}
+                  >
+                    Show TDZ Reference Line
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Tab 5: Display Preferences & System Diagnostics */}
+      {activeTab === 'display' && (
+        <section className="space-y-4 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+          <div>
+            <h2 className="text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              Display Preferences &amp; Session Maintenance
+            </h2>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Adjust appearance defaults, copy runtime diagnostics, or reset demo session buffers.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {onToggleDarkMode && (
+              <div className="flex items-center justify-between rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+                <div>
+                  <div className="font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                    Interface Theme
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    Light-first engineering theme recommended for bright control rooms.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-1.5 font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0]"
+                >
+                  {darkMode ? 'Dark Mode' : 'Light Mode'}
+                </button>
+              </div>
+            )}
+
+            {onToggleSidebar && (
+              <div className="flex items-center justify-between rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+                <div>
+                  <div className="font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                    Navigation Rail Width
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    Collapse sidebar labels on smaller 1366&times;768 screens to maximize video area.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleSidebar}
+                  className="rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-1.5 font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0]"
+                >
+                  {sidebarCollapsed ? 'Compact Rail' : 'Expanded Rail'}
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* System Diagnostics */}
+          <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/60 p-3.5 text-xs dark:border-[#1E293B] dark:bg-[#17243A]/40">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                <Activity className="h-3.5 w-3.5 text-[#2563EB]" />
+                System Diagnostics Snapshot
               </div>
               <button
                 type="button"
-                onClick={handleCopyDiagnostic}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#0F172A] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#1E293B] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] whitespace-nowrap cursor-pointer"
+                onClick={() => void handleCopyDiagnostics()}
+                className="inline-flex items-center gap-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0]"
               >
-                {copiedDiag ? <Check className="h-3.5 w-3.5 text-[#34D399]" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedDiag ? 'Copied Diagnostics' : 'Copy Diagnostic Snapshot'}
+                {copiedDiag ? (
+                  <Check className="h-3 w-3 text-[#16A36A]" />
+                ) : (
+                  <Copy className="h-3 w-3 text-[#64748B]" />
+                )}
+                {copiedDiag ? 'Copied JSON' : 'Copy Diagnostic Snapshot'}
               </button>
             </div>
+            {diagnosticSnapshot && (
+              <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px] text-[#64748B] sm:grid-cols-4 dark:text-[#94A3B8]">
+                <span>Runway: {diagnosticSnapshot.activeRunway}</span>
+                <span>State: {diagnosticSnapshot.monitoringState}</span>
+                <span>FPS: {diagnosticSnapshot.fps.toFixed(1)}</span>
+                <span>Latency: {Math.round(diagnosticSnapshot.latencyMs)} ms</span>
+                <span>Events: {diagnosticSnapshot.buffers.events}</span>
+                <span>Flights: {diagnosticSnapshot.buffers.flights}</span>
+                <span>Alerts: {diagnosticSnapshot.buffers.alerts}</span>
+                <span>UTC: {diagnosticSnapshot.utcClock}</span>
+              </div>
+            )}
+          </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 font-mono text-[12px] tabular-nums">
-              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0B1120]">
-                <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">State</div>
-                <div className="mt-0.5 font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  {diagnosticSnapshot?.monitoringState ?? 'STANDBY'}
-                </div>
-              </div>
-              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0B1120]">
-                <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">Active Runway</div>
-                <div className="mt-0.5 font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  {diagnosticSnapshot?.activeRunway ?? 'RWY 27L'}
-                </div>
-              </div>
-              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0B1120] min-w-0">
-                <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">ONNX Provider</div>
-                <div
-                  title={modelStatus?.provider ?? 'N/A'}
-                  className="mt-0.5 truncate font-semibold text-[11px] sm:text-[12px] text-[#0F172A] dark:text-[#F8FAFC]"
-                >
-                  {modelStatus?.provider ?? 'N/A'}
-                </div>
-              </div>
-              <div className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#334155] dark:bg-[#0B1120]">
-                <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">Ring Buffers</div>
-                <div className="mt-0.5 font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  E{diagnosticSnapshot?.buffers.events ?? 0} F{diagnosticSnapshot?.buffers.flights ?? 0} A{diagnosticSnapshot?.buffers.alerts ?? 0}
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-4 dark:border-[#1E293B] dark:bg-[#0B1120]">
-            <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#CBD5E1]">
-              Operational Scope Disclaimer
-            </h2>
-            <p className="mt-1 text-[12px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
-              RunwayPulse is a <strong>decision-support and situational-awareness prototype</strong>. It is not certified for primary air traffic control (ATC) separation, surface movement guidance, or safety-critical runway clearance decisions. Speed and distance estimates from uncalibrated video pixels are labeled accordingly.
-            </p>
-          </section>
-
-          <section className="flex flex-col gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 sm:flex-row sm:items-center sm:justify-between dark:border-[#1E293B] dark:bg-[#0F172A]">
+          {/* Reset Session */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-[#FCA5A5] bg-[#FEF2F2]/60 p-3.5 text-xs dark:border-[#7F1D1D] dark:bg-[#450A0A]/25">
             <div>
-              <h2 className="text-[14px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                Reset Demo Data
-              </h2>
-              <p className="mt-0.5 text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                Restores seeded Flight Archive, FOD &amp; Wildlife alerts, and turnaround milestones.
+              <div className="font-semibold text-[#991B1B] dark:text-[#FCA5A5]">
+                Reset Session &amp; Demo Baseline
+              </div>
+              <p className="text-[11px] text-[#B91C1C] dark:text-[#F87171]">
+                Clears runtime detections, telemetry history, and custom thresholds back to initial demo seed data.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onResetSimulation}
-              className="inline-flex items-center justify-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-[12px] font-medium text-[#0F172A] hover:bg-slate-100 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:bg-slate-700 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Reset Console Data
-            </button>
-          </section>
-        </div>
+            {!confirmResetDemo ? (
+              <button
+                type="button"
+                onClick={() => setConfirmResetDemo(true)}
+                className="rounded-md border border-[#FCA5A5] bg-[#FFFFFF] px-3 py-1.5 font-medium text-[#DC4444] hover:bg-[#FEE2E2] dark:bg-[#17243A]"
+              >
+                Reset Data
+              </button>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetSimulation();
+                    setConfirmResetDemo(false);
+                  }}
+                  className="rounded-md bg-[#DC4444] px-3 py-1.5 font-medium text-[#FFFFFF] hover:bg-[#B91C1C]"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetDemo(false)}
+                  className="rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-[#64748B] dark:bg-[#0F172A]"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
       )}
     </div>
   );

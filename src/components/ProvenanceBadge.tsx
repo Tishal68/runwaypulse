@@ -8,17 +8,17 @@ const SOURCE_META: Record<DataSource, { label: string; className: string }> = {
   demo: {
     label: 'DEMO',
     className:
-      'border-slate-200 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300',
+      'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]',
   },
   local_cv: {
     label: 'LOCAL CV',
     className:
-      'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#1D4ED8]/60 dark:bg-[#1E3A8A]/35 dark:text-[#93C5FD]',
+      'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] dark:border-[#1D4ED8]/60 dark:bg-[#1E3A8A]/35 dark:text-[#93C5FD]',
   },
   backend: {
-    label: 'LIVE',
+    label: 'BACKEND CV',
     className:
-      'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/35 dark:text-[#6EE7B7]',
+      'border-[#99F6E4] bg-[#F0FDFA] text-[#0F9D91] dark:border-[#0F766E] dark:bg-[#134E4A]/40 dark:text-[#5EEAD4]',
   },
 };
 

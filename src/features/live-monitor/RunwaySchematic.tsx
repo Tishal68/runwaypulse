@@ -1,224 +1,280 @@
-import type { ActiveTrack, MonitoringState, RunwayId } from '../../types/aviation';
+import type { ActiveTrack, RiskLevel, RunwayId } from '../../types/aviation';
 
 interface RunwaySchematicProps {
   runway: RunwayId;
   tracks: ActiveTrack[];
-  monitoringState: MonitoringState;
-  calibrated?: boolean;
+  riskLevel?: RiskLevel;
   selectedTrackId?: string | null;
-  onSelectTrack?: (trackId: string | null) => void;
+  onSelectTrack?: (id: string | null) => void;
 }
 
-const TAXIWAYS: Record<RunwayId, Array<{ label: string; x: number }>> = {
-  'RWY 27L': [
-    { label: 'A1', x: 78 },
-    { label: 'A2', x: 155 },
-    { label: 'A3', x: 255 },
-    { label: 'A4', x: 355 },
-    { label: 'A5', x: 432 },
-  ],
-  'RWY 09R': [
-    { label: 'B1', x: 78 },
-    { label: 'B2', x: 165 },
-    { label: 'B4', x: 280 },
-    { label: 'B6', x: 410 },
-  ],
-};
-
-function trackColor(track: ActiveTrack): string {
-  if (track.riskLevel === 'INCURSION') return '#EF4444';
-  if (track.riskLevel === 'CAUTION') return '#F59E0B';
-  if (track.objectClass === 'wildlife') return '#F59E0B';
-  if (track.objectClass === 'vehicle' || track.objectClass === 'person') return '#F97316';
-  if (track.objectClass === 'motion') return '#94A3B8';
-  return '#3B82F6';
+function getTrackAccent(track: ActiveTrack, isIncursion: boolean): string {
+  if (isIncursion || track.incursionAlert) return '#DC4444';
+  if (track.objectClass === 'aircraft') return '#2563EB';
+  if (track.objectClass === 'vehicle') return '#F59E0B';
+  if (track.objectClass === 'wildlife') return '#0F9D91';
+  return '#64748B';
 }
 
 export function RunwaySchematic({
   runway,
   tracks,
-  monitoringState,
-  calibrated = false,
+  riskLevel = 'CLEAR',
   selectedTrackId = null,
   onSelectTrack,
 }: RunwaySchematicProps) {
-  const isLive = monitoringState === 'LOCAL_CV_LIVE' || monitoringState === 'BACKEND_LIVE';
-  const exits = TAXIWAYS[runway];
-  const desig = runway.replace('RWY ', '');
+  const leftEnd = runway === 'RWY 27L' ? '27L' : '09R';
+  const rightEnd = runway === 'RWY 27L' ? '09R' : '27L';
+
+  const statusMeta =
+    riskLevel === 'INCURSION'
+      ? {
+          label: 'INCURSION',
+          cls: 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#F87171]',
+        }
+      : riskLevel === 'CAUTION'
+        ? {
+            label: 'CAUTION',
+            cls: 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FBBF24]',
+          }
+        : {
+            label: 'CLEAR',
+            cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40 dark:text-[#4ADE80]',
+          };
 
   return (
     <section
-      aria-label="Runway surface plan view"
-      className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
+      aria-label="2D runway corridor plan view"
+      className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
     >
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <h2 className="text-[12px] font-semibold uppercase tracking-wide text-[#475569] dark:text-[#CBD5E1]">
-            Plan-View Strip · {runway}
-          </h2>
-          <span
-            className={`rounded border px-1.5 py-0.5 font-mono text-[9.5px] font-medium tabular-nums ${
-              calibrated
-                ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7]'
-                : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] dark:border-[#334155] dark:bg-[#0B1120] dark:text-[#94A3B8]'
-            }`}
-          >
-            {calibrated ? 'CALIBRATED · HOMOGRAPHY' : 'UNCALIBRATED · 2D PROJ'}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+            2D Plan View · {runway}
+          </h3>
+          <span className="rounded border border-[#E2E8F0] bg-[#F4F6F9] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]">
+            UNCALIBRATED (2D PROJ)
           </span>
         </div>
 
-        <span className="font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-          {isLive ? `${tracks.length} active track${tracks.length === 1 ? '' : 's'}` : 'STANDBY'}
-        </span>
+        <div className="flex flex-wrap items-center gap-3 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+          <span className="hidden items-center gap-1 sm:inline-flex">
+            <span className="h-2 w-2 rounded-full bg-[#2563EB]" />
+            Aircraft
+          </span>
+          <span className="hidden items-center gap-1 sm:inline-flex">
+            <span className="h-2 w-2 rounded-full bg-[#F59E0B]" />
+            Vehicle
+          </span>
+          <span className="hidden items-center gap-1 sm:inline-flex">
+            <span className="h-2 w-2 rounded-full bg-[#0F9D91]" />
+            Wildlife
+          </span>
+          <span className="hidden items-center gap-1 sm:inline-flex">
+            <span className="h-2 w-2 rounded-full bg-[#DC4444]" />
+            Incursion
+          </span>
+          <span
+            className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums ${statusMeta.cls}`}
+          >
+            {statusMeta.label}
+          </span>
+        </div>
       </div>
 
       <svg
-        viewBox="0 0 500 96"
-        className="w-full h-auto rounded border border-[#E2E8F0] bg-[#0B1120] dark:border-[#1E293B]"
+        viewBox="0 0 560 88"
         role="img"
-        aria-label={`Top-down schematic for ${runway} showing ${tracks.length} active tracks`}
+        aria-label={`${runway} schematic showing ${tracks.length} active tracks`}
+        className="mt-2 h-[74px] w-full select-none rounded border border-[#CBD5E1] bg-[#17243A] dark:border-[#334155]"
       >
-        {/* Parallel taxiway lane + exit stubs with hold-short bars */}
-        <line x1="20" y1="76" x2="480" y2="76" stroke="#1E293B" strokeWidth="6" />
-        {exits.map((t) => (
-          <g key={t.label}>
-            <line x1={t.x} y1="54" x2={t.x} y2="76" stroke="#334155" strokeWidth="5" />
+        {/* Runway surface strip */}
+        <rect
+          x="16"
+          y="18"
+          width="528"
+          height="52"
+          rx="2"
+          fill="#0F172A"
+          stroke={riskLevel === 'INCURSION' ? '#DC4444' : '#334155'}
+          strokeWidth={riskLevel === 'INCURSION' ? '1.5' : '1'}
+        />
+
+        {/* Touchdown Zone (TDZ) shaded area */}
+        <rect x="74" y="20" width="96" height="48" fill="#0F9D91" fillOpacity="0.1" />
+        <line
+          x1="122"
+          y1="20"
+          x2="122"
+          y2="68"
+          stroke="#0F9D91"
+          strokeWidth="1"
+          strokeDasharray="3 3"
+          strokeOpacity="0.7"
+        />
+        <text
+          x="122"
+          y="13"
+          textAnchor="middle"
+          fill="#0F9D91"
+          fontSize="7.5"
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight="600"
+        >
+          TDZ
+        </text>
+
+        {/* Taxiway Exit & Hold-short indicators */}
+        {[
+          { label: 'TWY A1', x: 230 },
+          { label: 'TWY B2', x: 350 },
+          { label: 'TWY C4', x: 462 },
+        ].map((twy) => (
+          <g key={twy.label}>
+            <line x1={twy.x} y1="68" x2={twy.x} y2="84" stroke="#475569" strokeWidth="10" />
             <line
-              x1={t.x - 5}
-              y1="61"
-              x2={t.x + 5}
-              y2="61"
+              x1={twy.x - 8}
+              y1="72"
+              x2={twy.x + 8}
+              y2="72"
               stroke="#F59E0B"
               strokeWidth="1.2"
-              strokeDasharray="2 1.5"
-              opacity="0.75"
+              strokeDasharray="2 1"
             />
             <text
-              x={t.x}
-              y="90"
+              x={twy.x}
+              y="84"
               textAnchor="middle"
-              fill="#64748B"
-              fontSize="8"
-              fontFamily="IBM Plex Mono, monospace"
+              fill="#94A3B8"
+              fontSize="7"
+              fontFamily="JetBrains Mono, monospace"
             >
-              {t.label}
+              {twy.label}
             </text>
           </g>
         ))}
 
-        {/* Runway asphalt strip & subtle TDZ aiming box */}
-        <rect x="20" y="22" width="460" height="32" rx="2" fill="#1E293B" stroke="#475569" strokeWidth="1" />
-        <rect x="64" y="24" width="128" height="28" fill="#2563EB" opacity="0.08" />
-
-        {/* Threshold piano keys */}
-        {[26, 32, 38, 44].map((y) => (
-          <g key={y}>
-            <rect x="24" y={y} width="10" height="2.4" fill="#CBD5E1" opacity="0.65" />
-            <rect x="466" y={y} width="10" height="2.4" fill="#CBD5E1" opacity="0.65" />
-          </g>
+        {/* Threshold piano keys left */}
+        {[23, 29, 35, 51, 57, 63].map((yPos) => (
+          <rect
+            key={`l-${yPos}`}
+            x="22"
+            y={yPos}
+            width="10"
+            height="2.5"
+            fill="#E2E8F0"
+            fillOpacity="0.55"
+          />
+        ))}
+        {/* Threshold piano keys right */}
+        {[23, 29, 35, 51, 57, 63].map((yPos) => (
+          <rect
+            key={`r-${yPos}`}
+            x="528"
+            y={yPos}
+            width="10"
+            height="2.5"
+            fill="#E2E8F0"
+            fillOpacity="0.55"
+          />
         ))}
 
-        {/* Edge lines + Centerline dashes */}
-        <line x1="20" y1="23" x2="480" y2="23" stroke="#64748B" strokeWidth="0.6" opacity="0.5" />
-        <line x1="20" y1="53" x2="480" y2="53" stroke="#64748B" strokeWidth="0.6" opacity="0.5" />
+        {/* Centerline dashed line */}
         <line
-          x1="56"
-          y1="38"
-          x2="444"
-          y2="38"
+          x1="62"
+          y1="44"
+          x2="498"
+          y2="44"
           stroke="#CBD5E1"
           strokeWidth="1.2"
-          strokeDasharray="10 8"
-          opacity="0.7"
+          strokeDasharray="8 6"
+          strokeOpacity="0.45"
         />
 
-        {/* TDZ / Departure tripwire indicator */}
-        <line x1="262" y1="19" x2="262" y2="56" stroke="#F59E0B" strokeWidth="1.5" strokeDasharray="3 2" />
-        <text x="262" y="13" textAnchor="middle" fill="#FBBF24" fontSize="7.5" fontFamily="IBM Plex Mono, monospace">
-          TDZ/DEP
+        {/* Runway end labels */}
+        <text
+          x="46"
+          y="47"
+          textAnchor="middle"
+          fill="#E2E8F0"
+          fillOpacity="0.85"
+          fontSize="10"
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight="700"
+        >
+          {leftEnd}
+        </text>
+        <text
+          x="514"
+          y="47"
+          textAnchor="middle"
+          fill="#64748B"
+          fontSize="9"
+          fontFamily="JetBrains Mono, monospace"
+          fontWeight="600"
+        >
+          {rightEnd}
         </text>
 
-        {/* Runway designator */}
-        <text x="48" y="41" fill="#E2E8F0" fontSize="9" fontWeight="600" fontFamily="IBM Plex Mono, monospace">
-          {desig}
-        </text>
+        {/* Empty corridor message */}
+        {tracks.length === 0 && (
+          <text
+            x="280"
+            y="47"
+            textAnchor="middle"
+            fill="#64748B"
+            fontSize="8.5"
+            fontFamily="JetBrains Mono, monospace"
+          >
+            NO ACTIVE TRACKS IN RUNWAY CORRIDOR
+          </text>
+        )}
 
-        {/* Live interactive track pips */}
-        {tracks.map((tr) => {
-          const px = 24 + Math.max(0, Math.min(1, (tr.x + tr.w / 2) / 100)) * 452;
-          const py = tr.inRoi ? 38 : tr.isAirborne ? 14 : 63;
-          const color = trackColor(tr);
-          const vx = Math.max(-18, Math.min(18, (tr.vx ?? 0) * 1.4));
-          const isSelected = selectedTrackId === tr.id;
-          const tip = `${tr.id} · ${tr.aircraftType} (${Math.round(tr.confidence * 100)}%) · ROT ${tr.rotSec.toFixed(1)}s`;
+        {/* Active tracks */}
+        {tracks.map((track) => {
+          const cx = Math.max(46, Math.min(514, 46 + (track.x / 100) * 468));
+          const cy = Math.max(24, Math.min(64, 24 + (track.y / 100) * 40));
+          const isIncursion =
+            riskLevel === 'INCURSION' &&
+            (track.objectClass === 'vehicle' || track.objectClass === 'person');
+          const accent = getTrackAccent(track, isIncursion);
+          const isSelected = selectedTrackId === track.id;
+
           return (
             <g
-              key={tr.id}
+              key={track.id}
+              onClick={() => onSelectTrack?.(isSelected ? null : track.id)}
               className={onSelectTrack ? 'cursor-pointer' : undefined}
-              onClick={() => onSelectTrack?.(isSelected ? null : tr.id)}
             >
-              <title>{tip}</title>
+              <title>
+                {`${track.id} · ${track.callsign || track.aircraftType} · ${track.phase} · ${Math.round(track.confidence * 100)}%`}
+              </title>
               {isSelected && (
                 <circle
-                  cx={px}
-                  cy={py}
-                  r="8"
+                  cx={cx}
+                  cy={cy}
+                  r="9"
                   fill="none"
-                  stroke="#93C5FD"
-                  strokeWidth="1.4"
-                  strokeDasharray="2.5 1.5"
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
+                  strokeDasharray="2 1"
                 />
               )}
-              {Math.abs(vx) > 1 && (
-                <line x1={px} y1={py} x2={px + vx} y2={py} stroke={color} strokeWidth="1.5" opacity="0.85" />
-              )}
-              <circle
-                cx={px}
-                cy={py}
-                r="4.5"
-                fill={color}
-                stroke={isSelected ? '#FFFFFF' : '#0F172A'}
-                strokeWidth={isSelected ? '1.6' : '1.2'}
-              />
+              <circle cx={cx} cy={cy} r="5" fill={accent} stroke="#0F172A" strokeWidth="1.2" />
               <text
-                x={px}
-                y={py - 9}
+                x={cx}
+                y={cy - 8}
                 textAnchor="middle"
-                fill={isSelected ? '#93C5FD' : '#F8FAFC'}
-                fontSize="8"
-                fontWeight={isSelected ? '700' : '500'}
-                fontFamily="IBM Plex Mono, monospace"
+                fill="#F8FAFC"
+                fontSize="7.5"
+                fontFamily="JetBrains Mono, monospace"
+                fontWeight="600"
               >
-                {tr.id}
+                {track.id}
               </text>
             </g>
           );
         })}
-
-        {tracks.length === 0 && (
-          <g>
-            <rect
-              x="166"
-              y="29"
-              width="168"
-              height="18"
-              rx="3"
-              fill="#0B1120"
-              stroke="#334155"
-              strokeWidth="1"
-            />
-            <text
-              x="250"
-              y="41"
-              textAnchor="middle"
-              fill="#94A3B8"
-              fontSize="8.5"
-              fontFamily="IBM Plex Mono, monospace"
-            >
-              {isLive ? 'NO ACTIVE TARGETS IN ROI' : 'STANDBY — NO ACTIVE FEED'}
-            </text>
-          </g>
-        )}
       </svg>
     </section>
   );

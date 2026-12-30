@@ -234,6 +234,18 @@ export function RunwayViewport({
     }
   }, [runway, calibration]);
 
+  // Reload calibration if updated/reset from Settings -> Runway Configuration
+  useEffect(() => {
+    const onCalUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ runway?: RunwayId }>).detail;
+      if (!detail?.runway || detail.runway === runway) {
+        setCalibration(loadCalibration(runway));
+      }
+    };
+    window.addEventListener('runwaypulse:calibration-updated', onCalUpdated);
+    return () => window.removeEventListener('runwaypulse:calibration-updated', onCalUpdated);
+  }, [runway]);
+
   const roiPercentPoints = useMemo<PolygonPoint[]>(
     () =>
       calibration.roiPoints.map((p) => ({
@@ -901,13 +913,15 @@ export function RunwayViewport({
           setIsDraggingFile(false);
           loadVideoFile(e.dataTransfer.files?.[0]);
         }}
-        className={`relative w-full overflow-hidden rounded-lg border bg-[#020617] ${
-          !activeVideoSrc && !showMjpeg ? 'min-h-[300px] sm:min-h-0 aspect-[16/9]' : 'aspect-[16/9]'
+        className={`relative w-full overflow-hidden rounded-lg border ${
+          activeVideoSrc || showMjpeg
+            ? 'aspect-[16/9] bg-[#0F172A]'
+            : 'min-h-[290px] sm:aspect-[16/9] bg-[#F8FAFC] dark:bg-[#0F172A]'
         } ${
           riskLevel === 'INCURSION'
-            ? 'border-[#DC2626]'
+            ? 'border-[#DC4444]'
             : riskLevel === 'CAUTION'
-            ? 'border-[#D97706]'
+            ? 'border-[#F59E0B]'
             : 'border-[#E2E8F0] dark:border-[#1E293B]'
         }`}
       >
@@ -1237,53 +1251,48 @@ export function RunwayViewport({
             </div>
           </div>
         ) : (
-          <div className="relative h-full w-full">
-            <img
-              src={runway === 'RWY 09R' ? geom.nightImage : geom.dayImage}
-              alt={`${runway} standby camera view`}
-              referrerPolicy="no-referrer"
-              className="h-full w-full object-cover opacity-35"
-            />
-            <div className="absolute inset-0 flex items-center justify-center px-3 pt-12 pb-3 sm:p-4">
-              <div className="max-w-md rounded-lg border border-slate-700/90 bg-slate-950/88 px-4 py-3.5 sm:px-6 sm:py-5 text-center text-white backdrop-blur-xs">
-                <div className="mx-auto hidden sm:flex h-10 w-10 items-center justify-center rounded-md border border-[#3B82F6]/40 bg-[#1E3A8A]/40 text-[#93C5FD]">
-                  <Upload className="h-5 w-5" aria-hidden="true" />
-                </div>
-                <p className="sm:mt-3 text-[13px] sm:text-sm font-semibold">
-                  {operatingMode === 'backend'
-                    ? `FastAPI + YOLO11m ready for ${runway}`
-                    : `Load any video to monitor ${runway}`}
+          <div className="flex h-full min-h-[290px] w-full items-center justify-center p-4 sm:p-6">
+            <div className="flex w-full max-w-md flex-col items-center rounded-md border border-dashed border-[#CBD5E1] bg-[#FFFFFF] px-5 py-6 text-center dark:border-[#334155] dark:bg-[#0B111E]">
+              <div className="flex h-10 w-10 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#EFF6FF] text-[#2563EB] dark:border-[#334155] dark:bg-[#1E3A8A]/30 dark:text-[#60A5FA]">
+                <Upload className="h-5 w-5" aria-hidden="true" />
+              </div>
+              <p className="mt-3 text-[14px] font-semibold text-[#172033] dark:text-[#F8FAFC]">
+                {operatingMode === 'backend'
+                  ? `FastAPI + YOLO11m Ready (${runway})`
+                  : `Upload Runway Video (${runway})`}
+              </p>
+              <p className="mt-1 text-[12px] leading-relaxed text-[#64748B] dark:text-[#94A3B8]">
+                {operatingMode === 'backend'
+                  ? 'Select or drop runway footage to run YOLOv11m ONNX detection via FastAPI, or connect an RTSP camera stream.'
+                  : 'Select or drop runway footage for real-time object detection, tracking IDs, ROT timing, and ROI monitoring.'}
+              </p>
+              <div className="mt-2 font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                Supported: MP4 · WebM · MOV · M4V · MKV · AVI
+              </div>
+              {operatingMode === 'backend' && streamCheckDetail && (
+                <p className="mt-2 rounded border border-[#E2E8F0] bg-[#F4F6F9] px-2.5 py-1 font-mono text-[10px] text-[#64748B] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]">
+                  RTSP: {streamCheckDetail}
                 </p>
-                <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-xs leading-relaxed text-slate-300">
-                  {operatingMode === 'backend'
-                    ? 'Drag & drop or upload an MP4, WebM, MOV, or MKV clip for live YOLO11m ONNX detection.'
-                    : 'Drag & drop or select an MP4, WebM, MOV, M4V, or MKV clip. Tracking & ROT run locally.'}
-                </p>
-                {operatingMode === 'backend' && streamCheckDetail && (
-                  <p className="mt-2 hidden sm:block rounded border border-slate-700 bg-slate-900/90 px-2.5 py-1 font-mono text-[10px] text-slate-300">
-                    RTSP Stream: {streamCheckDetail}
-                  </p>
-                )}
-                <div className="mt-3 sm:mt-4 flex flex-wrap items-center justify-center gap-2">
+              )}
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {operatingMode === 'backend' ? 'Upload Video' : 'Upload Video'}
+                </button>
+                {operatingMode === 'backend' && (
                   <button
                     type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[#2563EB] px-3.5 py-1.5 sm:px-4 sm:py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] transition-colors cursor-pointer"
+                    onClick={() => void probeBackendStream(true)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 text-[12px] font-medium text-[#172033] hover:bg-[#F4F6F9] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] transition-colors cursor-pointer"
                   >
-                    <Upload className="h-3.5 w-3.5" />
-                    {operatingMode === 'backend' ? 'Upload Video for YOLO11m' : 'Upload Video'}
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry RTSP
                   </button>
-                  {operatingMode === 'backend' && (
-                    <button
-                      type="button"
-                      onClick={() => void probeBackendStream(true)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-600 px-3 py-1.5 sm:py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      Retry RTSP Stream
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
             </div>
           </div>
@@ -1291,138 +1300,51 @@ export function RunwayViewport({
 
         {snapshotFlash && <div className="pointer-events-none absolute inset-0 bg-white/40" />}
 
-        <div
-          className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-slate-950/65 to-transparent"
-          aria-hidden="true"
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="video/*,.mp4,.webm,.mov,.m4v,.ogv,.ogg,.mkv,.avi"
+          className="hidden"
+          onChange={(e) => {
+            loadVideoFile(e.target.files?.[0]);
+            e.target.value = '';
+          }}
         />
 
-        {/* Top HUD label & actions bar */}
-        <div className="absolute inset-x-2.5 sm:inset-x-3 top-2.5 sm:top-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 font-mono text-[10px] sm:text-[11px] font-medium text-white tabular-nums">
-            <span className="rounded bg-slate-950/75 px-2 py-1 backdrop-blur-[2px] whitespace-nowrap shrink-0">
-              {runway} · {activeVideoSrc || showMjpeg ? engineLabel : 'READY FOR VIDEO'}
-            </span>
-            {localVideoUrl && (
-              <span className="hidden md:inline-flex items-center gap-1.5 rounded bg-[#2563EB]/90 px-2 py-1 text-white min-w-0">
-                <Video className="h-3 w-3 shrink-0" />
-                <span className="max-w-[140px] truncate">{localVideoName}</span>
-                <button
-                  type="button"
-                  onClick={clearLocalVideo}
-                  aria-label="Unload video"
-                  className="ml-0.5 hover:opacity-80 cursor-pointer shrink-0"
-                >
-                  <X className="h-3 w-3" />
-                </button>
+        {/* Minimal non-intrusive HUD telemetry badge ONLY when active */}
+        {(activeVideoSrc || showMjpeg) && (
+          <div className="pointer-events-none absolute inset-x-2.5 top-2.5 flex items-center justify-between gap-2">
+            <div className="pointer-events-auto flex items-center gap-1.5 min-w-0 font-mono text-[10px] font-medium text-white tabular-nums">
+              <span className="rounded bg-[#17243A]/85 px-2 py-1 whitespace-nowrap shrink-0">
+                {runway} · {engineLabel}
               </span>
-            )}
-            {riskLevel === 'INCURSION' && (
-              <span className="rounded bg-[#DC2626] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
-                <span className="sm:hidden">INCURSION</span>
-                <span className="hidden sm:inline">CONFIRMED INCURSION</span>
-              </span>
-            )}
-            {riskLevel === 'CAUTION' && (
-              <span className="rounded bg-[#D97706] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
-                CAUTION
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {operatingMode === 'backend' && activeVideoSrc && !showMjpeg && (
-              <button
-                type="button"
-                onClick={() => setBackendSahi((v) => !v)}
-                aria-pressed={backendSahi}
-                title="Toggle SAHI overlapping 640px tiling on FastAPI YOLO11m (higher recall on small/distant objects, slower on CPU)"
-                className={`inline-flex items-center gap-1 rounded px-2 py-1 font-mono text-[10px] font-medium backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap ${
-                  backendSahi
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-slate-950/75 text-slate-200 hover:bg-slate-900'
-                }`}
-              >
-                SAHI: {backendSahi ? 'ON' : 'OFF'}
-              </button>
-            )}
-            {activeVideoSrc && !showMjpeg && (
-              <button
-                type="button"
-                onClick={() => setEditingRoi((v) => !v)}
-                aria-pressed={editingRoi}
-                className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-[11px] font-medium backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap ${
-                  editingRoi
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-slate-950/75 text-white hover:bg-slate-900'
-                }`}
-              >
-                <Move className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{editingRoi ? 'Done ROI' : 'Edit ROI'}</span>
-              </button>
-            )}
-
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/*,.mp4,.webm,.mov,.m4v,.ogv,.ogg,.mkv,.avi"
-              className="hidden"
-              onChange={(e) => {
-                loadVideoFile(e.target.files?.[0]);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{localVideoUrl ? 'Change Video' : 'Load Video'}</span>
-            </button>
-
-            {activeVideoSrc && !showMjpeg && (
-              <button
-                type="button"
-                onClick={captureManualSnapshot}
-                title="Save frame snapshot (S)"
-                aria-label="Capture snapshot"
-                className="inline-flex items-center gap-1.5 rounded bg-slate-950/75 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Snapshot</span>
-              </button>
-            )}
-            {activeVideoSrc && (
-              <button
-                type="button"
-                onClick={() => setShowShortcuts((v) => !v)}
-                aria-label="Keyboard shortcuts"
-                aria-pressed={showShortcuts}
-                title="Keyboard shortcuts (?)"
-                className={`inline-flex h-7 w-7 items-center justify-center rounded backdrop-blur-[2px] transition-colors cursor-pointer ${
-                  showShortcuts
-                    ? 'bg-[#2563EB] text-white'
-                    : 'bg-slate-950/75 text-white hover:bg-slate-900'
-                }`}
-              >
-                <HelpCircle className="h-3.5 w-3.5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
-              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
-              className="inline-flex h-7 w-7 items-center justify-center rounded bg-slate-950/75 text-white hover:bg-slate-900 backdrop-blur-[2px] transition-colors cursor-pointer"
-            >
-              {isFullscreen ? (
-                <Minimize2 className="h-3.5 w-3.5" />
-              ) : (
-                <Maximize2 className="h-3.5 w-3.5" />
+              {localVideoUrl && (
+                <span className="hidden md:inline-flex items-center gap-1.5 rounded bg-[#2563EB]/90 px-2 py-1 text-white min-w-0">
+                  <Video className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[140px] truncate">{localVideoName}</span>
+                  <button
+                    type="button"
+                    onClick={clearLocalVideo}
+                    aria-label="Unload video"
+                    className="ml-0.5 hover:opacity-80 cursor-pointer shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
               )}
-            </button>
+              {riskLevel === 'INCURSION' && (
+                <span className="rounded bg-[#DC4444] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
+                  CONFIRMED INCURSION
+                </span>
+              )}
+              {riskLevel === 'CAUTION' && (
+                <span className="rounded bg-[#F59E0B] px-2 py-1 font-semibold tracking-wide text-white whitespace-nowrap shrink-0">
+                  CAUTION
+                </span>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Keyboard shortcuts overlay */}
         {showShortcuts && activeVideoSrc && (
@@ -1551,81 +1473,166 @@ export function RunwayViewport({
         )}
       </div>
 
-      {/* Playback & Event-Marked Timeline Scrubber */}
-      {!showMjpeg && activeVideoSrc && (
-        <div className="flex items-center gap-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2 dark:border-[#1E293B] dark:bg-[#0F172A]">
-          <button
-            type="button"
-            onClick={togglePlay}
-            aria-label={isPlaying ? 'Pause video' : 'Play video'}
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:bg-slate-100 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] dark:hover:bg-slate-700 cursor-pointer"
-          >
-            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-          </button>
+      {/* Dedicated Engineering Video Controls Bar directly underneath the viewport */}
+      <div className="flex flex-wrap items-center gap-2.5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-2.5 py-1.5 text-[11px] font-medium text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] whitespace-nowrap cursor-pointer"
+        >
+          <Upload className="h-3.5 w-3.5 text-[#2563EB]" />
+          {localVideoUrl ? 'Change Video' : 'Upload Video'}
+        </button>
 
-          <span className="font-mono text-[11px] tabular-nums text-[#475569] dark:text-[#CBD5E1] whitespace-nowrap">
-            {formatVideoTime(currentTime)}
-          </span>
-
-          <div className="relative flex-1 flex items-center">
-            <input
-              type="range"
-              min={0}
-              max={Math.max(1, duration)}
-              step={0.1}
-              value={Math.min(currentTime, Math.max(1, duration))}
-              onChange={(e) => handleSeek(Number(e.target.value))}
-              aria-label="Seek video timeline"
-              className="relative z-10 h-1.5 w-full cursor-pointer accent-[#2563EB]"
-            />
-            {/* Real clickable incident/crossing tick markers */}
-            {duration > 0 &&
-              markers.map((m) => {
-                const leftPct = Math.max(0, Math.min(100, (m.videoTimeSec / duration) * 100));
-                const color =
-                  m.severity === 'critical'
-                    ? 'bg-[#DC2626]'
-                    : m.severity === 'caution'
-                    ? 'bg-[#D97706]'
-                    : 'bg-[#2563EB]';
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    title={`${formatVideoTime(m.videoTimeSec)} — ${m.label}`}
-                    onClick={() => handleSeek(m.videoTimeSec)}
-                    style={{ left: `${leftPct}%` }}
-                    aria-label={`Jump to ${m.label}`}
-                    className={`absolute -top-2 z-20 h-2.5 w-1.5 -translate-x-1/2 rounded-xs ${color} opacity-85 hover:opacity-100 cursor-pointer`}
-                  />
-                );
-              })}
-          </div>
-
-          <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-            {formatVideoTime(duration)}
-          </span>
-
-          <button
-            type="button"
-            onClick={cycleSpeed}
-            title="Cycle playback speed"
-            className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[#0F172A] hover:bg-slate-100 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] cursor-pointer whitespace-nowrap"
-          >
-            {playbackRate}x
-          </button>
-
-          {localVideoUrl && (
+        {!showMjpeg && activeVideoSrc ? (
+          <>
             <button
               type="button"
-              onClick={clearLocalVideo}
-              className="hidden sm:inline text-[11px] font-medium text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F8FAFC] whitespace-nowrap cursor-pointer"
+              onClick={togglePlay}
+              aria-label={isPlaying ? 'Pause video' : 'Play video'}
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F4F6F9] text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F8FAFC] cursor-pointer"
             >
-              Unload
+              {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
             </button>
+
+            <span className="font-mono text-[11px] tabular-nums text-[#172033] dark:text-[#CBD5E1] whitespace-nowrap">
+              {formatVideoTime(currentTime)}
+            </span>
+
+            <div className="relative flex min-w-[120px] flex-1 items-center">
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, duration)}
+                step={0.1}
+                value={Math.min(currentTime, Math.max(1, duration))}
+                onChange={(e) => handleSeek(Number(e.target.value))}
+                aria-label="Seek video timeline"
+                className="relative z-10 h-1.5 w-full cursor-pointer accent-[#2563EB]"
+              />
+              {duration > 0 &&
+                markers.map((m) => {
+                  const leftPct = Math.max(0, Math.min(100, (m.videoTimeSec / duration) * 100));
+                  const color =
+                    m.severity === 'critical'
+                      ? 'bg-[#DC4444]'
+                      : m.severity === 'caution'
+                      ? 'bg-[#F59E0B]'
+                      : 'bg-[#2563EB]';
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      title={`${formatVideoTime(m.videoTimeSec)} — ${m.label}`}
+                      onClick={() => handleSeek(m.videoTimeSec)}
+                      style={{ left: `${leftPct}%` }}
+                      aria-label={`Jump to ${m.label}`}
+                      className={`absolute -top-2 z-20 h-2.5 w-1.5 -translate-x-1/2 rounded-xs ${color} opacity-90 hover:opacity-100 cursor-pointer`}
+                    />
+                  );
+                })}
+            </div>
+
+            <span className="font-mono text-[11px] tabular-nums text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
+              {formatVideoTime(duration)}
+            </span>
+
+            <button
+              type="button"
+              onClick={cycleSpeed}
+              title="Cycle playback speed"
+              className="rounded border border-[#E2E8F0] bg-[#F4F6F9] px-2 py-1 font-mono text-[11px] font-medium tabular-nums text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] cursor-pointer whitespace-nowrap"
+            >
+              {playbackRate}x
+            </button>
+
+            {operatingMode === 'backend' && (
+              <button
+                type="button"
+                onClick={() => setBackendSahi((v) => !v)}
+                aria-pressed={backendSahi}
+                title="Toggle SAHI overlapping 640px tiling on FastAPI YOLO11m"
+                className={`rounded border px-2 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  backendSahi
+                    ? 'border-[#0F9D91] bg-[#F0FDFA] text-[#0F9D91] dark:bg-[#134E4A]/40 dark:text-[#5EEAD4]'
+                    : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]'
+                }`}
+              >
+                SAHI: {backendSahi ? 'ON' : 'OFF'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setEditingRoi((v) => !v)}
+              aria-pressed={editingRoi}
+              title="Edit Runway ROI & Dep/TDZ lines (R)"
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                editingRoi
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                  : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0]'
+              }`}
+            >
+              <Move className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{editingRoi ? 'Done ROI' : 'Edit ROI'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={captureManualSnapshot}
+              title="Capture frame snapshot (S)"
+              aria-label="Capture snapshot"
+              className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] bg-[#F4F6F9] px-2 py-1 text-[11px] font-medium text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] cursor-pointer whitespace-nowrap"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Snapshot</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowShortcuts((v) => !v)}
+              aria-label="Keyboard shortcuts"
+              aria-pressed={showShortcuts}
+              title="Keyboard shortcuts (?)"
+              className={`inline-flex h-7 w-7 items-center justify-center rounded border transition-colors cursor-pointer ${
+                showShortcuts
+                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1E3A8A]/40'
+                  : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]'
+              }`}
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+          </>
+        ) : (
+          <span className="flex-1 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+            {showMjpeg ? 'Streaming live RTSP video via FastAPI' : 'Load a video clip above to enable playback, timeline scrub, and ROI calibration'}
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
+          title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen viewport'}
+          className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded border border-[#E2E8F0] bg-[#F4F6F9] text-[#172033] hover:bg-slate-200/70 dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#E2E8F0] cursor-pointer"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
           )}
-        </div>
-      )}
+        </button>
+
+        {localVideoUrl && (
+          <button
+            type="button"
+            onClick={clearLocalVideo}
+            className="text-[11px] font-medium text-[#64748B] hover:text-[#DC4444] dark:text-[#94A3B8] whitespace-nowrap cursor-pointer"
+          >
+            Unload
+          </button>
+        )}
+      </div>
     </div>
   );
 }

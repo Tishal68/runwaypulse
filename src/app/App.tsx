@@ -39,6 +39,7 @@ import type {
   OverlayConfig,
   RiskAssessment,
   RunwayId,
+  TelemetrySamplePoint,
   TurnaroundAircraft,
   VideoSourceMeta,
   ViewId,
@@ -214,6 +215,37 @@ export default function App() {
     }
   }, [detectorSettings]);
 
+  const [telemetryHistory, setTelemetryHistory] = useState<TelemetrySamplePoint[]>([]);
+
+  const recordTelemetrySample = useCallback(
+    (sample: {
+      runway: RunwayId;
+      fps: number;
+      latencyMs: number;
+      tracks: ActiveTrack[];
+      tsMs: number;
+    }) => {
+      if (sample.fps <= 0 && sample.latencyMs <= 0) return;
+      const point: TelemetrySamplePoint = {
+        timestampUtc: formatUtcTime(new Date(sample.tsMs)),
+        runway: sample.runway,
+        fps: Number(sample.fps.toFixed(1)),
+        latencyMs: Math.round(sample.latencyMs),
+        aircraftCount: sample.tracks.filter((t) => t.objectClass === 'aircraft').length,
+        vehicleCount: sample.tracks.filter((t) => t.objectClass === 'vehicle').length,
+        wildlifeCount: sample.tracks.filter((t) => t.objectClass === 'wildlife').length,
+      };
+      setTelemetryHistory((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.timestampUtc === point.timestampUtc && last.runway === point.runway) {
+          return [...prev.slice(0, -1), point];
+        }
+        return [...prev, point].slice(-60);
+      });
+    },
+    []
+  );
+
   // 1Hz UTC clock, staleness watchdog ticker, and live TOBT countdown
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -323,6 +355,16 @@ export default function App() {
             },
           };
         });
+
+        if (payload.fps !== undefined || payload.latencyMs !== undefined) {
+          recordTelemetrySample({
+            runway: targetRunway,
+            fps: payload.fps ?? 0,
+            latencyMs: payload.latencyMs ?? 0,
+            tracks: payload.activeTracks ?? [],
+            tsMs: recvMs,
+          });
+        }
       };
 
       ws.onerror = () => {
@@ -391,6 +433,14 @@ export default function App() {
             lastUpdatedMs: payload.heartbeatMs !== undefined ? payload.heartbeatMs : cur.lastUpdatedMs,
           },
         };
+      });
+
+      recordTelemetrySample({
+        runway: payload.runway,
+        fps: payload.fps,
+        latencyMs: payload.inferenceMs,
+        tracks: payload.tracks,
+        tsMs: payload.heartbeatMs ?? Date.now(),
       });
 
       if (payload.completions.length > 0) {
@@ -534,7 +584,7 @@ export default function App() {
       }
 
       setAlerts((prev) => prev.map((alert) => (alert.id === id ? res.alert : alert)));
-      if (operatingMode === 'backend') {
+      if (operatingMode === 'backend' && target.source !== 'demo') {
         void transitionBackendAlertStatus(backendUrl, id, {
           nextStatus,
           note: options?.note,
@@ -561,6 +611,7 @@ export default function App() {
     setFlightsTruncated(false);
     setAlerts(INITIAL_HAZARD_ALERTS);
     setTurnarounds(INITIAL_TURNAROUNDS);
+    setTelemetryHistory([]);
     setOperatingMode('simulation');
     setReconnectAttempt(0);
   }, []);
@@ -616,7 +667,7 @@ export default function App() {
       : null;
 
   return (
-    <div className="flex min-h-screen bg-[#F8FAFC] text-[#0F172A] dark:bg-[#090E1A] dark:text-[#F1F5F9]">
+    <div className="flex min-h-screen bg-[#F4F6F9] text-[#172033] dark:bg-[#0B111E] dark:text-[#E2E8F0]">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
@@ -644,8 +695,8 @@ export default function App() {
           onOpenSettings={() => setActiveView('settings')}
         />
 
-        <main className="flex-1 px-4 py-5 lg:px-6 lg:py-6">
-          <div className="mx-auto w-full max-w-[1440px]">
+        <main className="flex-1 px-4 py-4 lg:px-5 lg:py-4">
+          <div className="mx-auto w-full max-w-[1680px]">
             <ErrorBoundary key={activeView} fallbackTitle="This view encountered a rendering error">
               {activeView === 'live' && (
                 <LiveMonitorView
@@ -658,6 +709,7 @@ export default function App() {
                   movementsToday={activeRunwayFlights.length}
                   lastRotSec={activeRunwayLastRotSec}
                   latencyMs={activeState.latencyMs}
+                  fps={activeState.fps}
                   activeAlertsCount={openAlertsCount + activeIncursionCount}
                   operatingMode={operatingMode}
                   monitoringState={monitoringState}
@@ -677,7 +729,13 @@ export default function App() {
               )}
 
               {activeView === 'analytics' && (
-                <AnalyticsView flights={flights} alerts={alerts} />
+                <AnalyticsView
+                  flights={flights}
+                  alerts={alerts}
+                  telemetryHistory={telemetryHistory}
+                  liveFps={activeState.fps}
+                  liveLatencyMs={activeState.latencyMs}
+                />
               )}
 
               {activeView === 'archive' && (
@@ -710,6 +768,14 @@ export default function App() {
                   onResetSimulation={handleResetSimulation}
                   detectorSettings={detectorSettings}
                   onUpdateDetectorSettings={setDetectorSettings}
+                  overlays={overlays}
+                  onToggleOverlay={handleToggleOverlay}
+                  activeRunway={activeRunway}
+                  onSelectRunway={handleSelectRunway}
+                  sidebarCollapsed={sidebarCollapsed}
+                  onToggleSidebar={() => setSidebarCollapsed((c) => !c)}
+                  darkMode={darkMode}
+                  onToggleDarkMode={() => setDarkMode((d) => !d)}
                   diagnosticSnapshot={{
                     activeRunway,
                     operatingMode,

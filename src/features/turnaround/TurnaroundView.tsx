@@ -1,132 +1,161 @@
-import { ArrowRight, Check } from 'lucide-react';
-import type { TurnaroundAircraft } from '../../types/aviation';
-import { formatCountdown } from '../../utils/simulation';
+import { CheckCircle2, Clock, Info, Plane, Users } from 'lucide-react';
 import { ProvenanceBadge } from '../../components/ProvenanceBadge';
+import type { TurnaroundAircraft } from '../../types/aviation';
 
 interface TurnaroundViewProps {
   aircraft: TurnaroundAircraft[];
   onAdvanceMilestone: (id: string) => void;
 }
 
+function formatCountdown(sec: number): string {
+  const abs = Math.abs(sec);
+  const mins = Math.floor(abs / 60);
+  const rem = abs % 60;
+  const formatted = `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  return sec < 0 ? `-${formatted}` : formatted;
+}
+
 export function TurnaroundView({ aircraft, onAdvanceMilestone }: TurnaroundViewProps) {
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
-          Turnaround &amp; TOBT
-        </h1>
-        <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8]">
-          Stand milestone tracking and live Target Off-Block Time (TOBT) countdowns for arrived flights.
-        </p>
+    <div className="space-y-4">
+      {/* Header & Honest Prototype Banner */}
+      <div className="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="text-base font-semibold text-[#172033] dark:text-[#F1F5F9]">
+              Turnaround &amp; Target Off-Block Time (TOBT)
+            </h1>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Stand turnaround milestone tracking and delay threshold indicators.
+            </p>
+          </div>
+          <ProvenanceBadge source="demo" />
+        </div>
+
+        <div
+          role="note"
+          className="flex items-start gap-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs text-[#1E3A8A] dark:border-[#1E3A8A] dark:bg-[#1E3A8A]/25 dark:text-[#BFDBFE]"
+        >
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB]" />
+          <span>
+            <strong>Demonstration Module:</strong> Stand schedules, gate assignments, and TOBT countdowns below operate on local session seed data rather than a live airport A-CDM/SITA backend feed.
+          </span>
+        </div>
       </div>
 
-      <div className="space-y-4">
+      {/* Turnaround Stand Cards */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {aircraft.map((ac) => {
-          const isDelayed = ac.tobtRemainingSec < 0;
           const isComplete =
             ac.currentStepIndex === ac.milestones.length - 1 &&
             Boolean(ac.milestones[ac.milestones.length - 1].completedAtUtc);
-          const isUrgent = !isDelayed && ac.tobtRemainingSec <= 300;
+          const isDelayed = !isComplete && ac.tobtRemainingSec < 0;
+          const isUrgent = !isComplete && ac.tobtRemainingSec >= 0 && ac.tobtRemainingSec < 300;
+          const activeMilestone = ac.milestones[ac.currentStepIndex];
+
+          const badgeCls = isComplete
+            ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40 dark:text-[#4ADE80]'
+            : isDelayed
+              ? 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#F87171]'
+              : isUrgent
+                ? 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FBBF24]'
+                : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] dark:border-[#1E3A8A] dark:bg-[#1E3A8A]/30 dark:text-[#60A5FA]';
 
           return (
             <section
               key={ac.id}
-              className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-5 dark:border-[#1E293B] dark:bg-[#0F172A]"
+              className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]"
             >
-              {/* Header row */}
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <h2 className="font-mono text-base font-semibold text-[#0F172A] dark:text-[#F8FAFC] tabular-nums">
-                    {ac.flightNumber}
-                  </h2>
-                  <ProvenanceBadge source={ac.source ?? 'demo'} />
-                  <span className="text-[13px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                    {ac.aircraftType}
-                  </span>
-                  <span className="font-mono text-[12px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                    {ac.gate} · {ac.origin} → {ac.destination} · {ac.groundHandler}
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-4">
-                  <div className="text-right">
-                    <div className="text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                      TOBT Countdown
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#1E293B]">
+                <div className="flex items-start gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-md border border-[#E2E8F0] bg-[#F4F6F9] text-[#2563EB] dark:border-[#1E293B] dark:bg-[#17243A]">
+                    <Plane className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-sm font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                        {ac.flightNumber}
+                      </span>
+                      <span className="rounded bg-[#F4F6F9] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#64748B] dark:bg-[#17243A] dark:text-[#94A3B8]">
+                        {ac.aircraftType}
+                      </span>
+                      <ProvenanceBadge source={ac.source ?? 'demo'} />
                     </div>
-                    <div
-                      className={`font-mono text-xl font-semibold tabular-nums ${
-                        isComplete
-                          ? 'text-[#059669] dark:text-[#34D399]'
-                          : isDelayed
-                          ? 'text-[#DC2626] dark:text-[#F87171]'
-                          : isUrgent
-                          ? 'text-[#D97706] dark:text-[#FBBF24]'
-                          : 'text-[#0F172A] dark:text-[#F8FAFC]'
-                      }`}
-                    >
-                      {isComplete ? 'OFF-BLOCK' : formatCountdown(ac.tobtRemainingSec)}
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                      <span>{ac.gate}</span>
+                      <span>
+                        {ac.origin} &rarr; {ac.destination}
+                      </span>
+                      <span>In-block: {ac.arrivedUtc} UTC</span>
                     </div>
                   </div>
+                </div>
 
-                  {!isComplete && (
-                    <button
-                      type="button"
-                      onClick={() => onAdvanceMilestone(ac.id)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[12px] font-medium text-[#0F172A] hover:bg-[#EFF6FF] hover:border-[#2563EB] hover:text-[#1D4ED8] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#F1F5F9] dark:hover:border-[#60A5FA] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                    >
-                      {ac.currentStepIndex === ac.milestones.length - 1
-                        ? 'Complete Pushback'
-                        : 'Advance Step'}
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
+                <div className="text-right">
+                  <div
+                    className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-xs font-semibold tabular-nums ${badgeCls}`}
+                  >
+                    <Clock className="h-3 w-3" />
+                    {isComplete
+                      ? 'OFF-BLOCK'
+                      : isDelayed
+                        ? `DELAY ${formatCountdown(ac.tobtRemainingSec)}`
+                        : `TOBT ${formatCountdown(ac.tobtRemainingSec)}`}
+                  </div>
+                  <div className="mt-1 flex items-center justify-end gap-1 text-[10px] text-[#64748B] dark:text-[#94A3B8]">
+                    <Users className="h-3 w-3" />
+                    {ac.groundHandler}
+                  </div>
                 </div>
               </div>
 
-              {/* Step-by-step milestone tracker */}
-              <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              {/* 6-Step Milestone Timeline */}
+              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {ac.milestones.map((m, idx) => {
-                  const completed = idx < ac.currentStepIndex || Boolean(m.completedAtUtc);
-                  const active = idx === ac.currentStepIndex && !completed;
-
+                  const done = Boolean(m.completedAtUtc);
+                  const active = !done && idx === ac.currentStepIndex;
                   return (
                     <div
                       key={m.key}
-                      className={`relative rounded-md border px-3 py-2.5 transition-colors ${
-                        completed
-                          ? 'border-[#A7F3D0] bg-[#ECFDF5]/60 dark:border-[#065F46] dark:bg-[#064E3B]/25'
+                      className={`rounded-md border px-2.5 py-2 text-[11px] ${
+                        done
+                          ? 'border-[#BBF7D0] bg-[#F0FDF4]/70 dark:border-[#14532D] dark:bg-[#052E16]/30'
                           : active
-                          ? 'border-[#93C5FD] bg-[#EFF6FF] dark:border-[#1D4ED8] dark:bg-[#1E3A8A]/25'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] dark:border-[#1E293B] dark:bg-[#0B1120]'
+                            ? 'border-[#2563EB] bg-[#EFF6FF]/70 dark:border-[#3B82F6] dark:bg-[#1E3A8A]/25'
+                            : 'border-[#E2E8F0] bg-[#F4F6F9]/50 dark:border-[#1E293B] dark:bg-[#17243A]/30'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-mono text-[11px] font-medium text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                          0{idx + 1}
-                        </span>
-                        {completed ? (
-                          <Check className="h-3.5 w-3.5 text-[#059669] dark:text-[#34D399]" aria-label="Completed" />
-                        ) : active ? (
-                          <span className="font-mono text-[10px] font-semibold text-[#2563EB] dark:text-[#60A5FA]">
-                            ACTIVE
-                          </span>
-                        ) : null}
+                      <div className="flex items-center justify-between gap-1 font-medium text-[#172033] dark:text-[#E2E8F0]">
+                        <span className="truncate">{m.label}</span>
+                        {done && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#16A36A]" />}
                       </div>
-                      <div
-                        className={`mt-1.5 text-[12px] font-medium leading-tight ${
-                          completed || active
-                            ? 'text-[#0F172A] dark:text-[#F8FAFC]'
-                            : 'text-[#64748B] dark:text-[#94A3B8]'
-                        }`}
-                      >
-                        {m.label}
-                      </div>
-                      <div className="mt-1 font-mono text-[10px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                        {m.completedAtUtc ? `${m.completedAtUtc} UTC` : active ? 'In progress' : 'Pending'}
+                      <div className="mt-1 font-mono text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                        {done
+                          ? `${m.completedAtUtc} UTC`
+                          : active
+                            ? 'In Progress'
+                            : 'Pending'}
                       </div>
                     </div>
                   );
                 })}
+              </div>
+
+              <div className="mt-3 flex items-center justify-between border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]">
+                <span className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Current phase:{' '}
+                  <strong className="font-medium text-[#172033] dark:text-[#E2E8F0]">
+                    {isComplete ? 'Pushback Complete' : activeMilestone?.label ?? '—'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={isComplete}
+                  onClick={() => onAdvanceMilestone(ac.id)}
+                  className="rounded-md bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-[#FFFFFF] transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:bg-[#E2E8F0] disabled:text-[#64748B] dark:disabled:bg-[#1E293B]"
+                >
+                  {isComplete ? 'Completed' : 'Advance Milestone'}
+                </button>
               </div>
             </section>
           );

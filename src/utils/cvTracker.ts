@@ -1066,6 +1066,18 @@ export function detectMotionBlobsFromFrames(
 }
 
 /**
+ * Escapes a single CSV cell per RFC-4180 while neutralizing spreadsheet formula
+ * injection characters (`=`, `+`, `-`, `@`, tab, CR — CWE-1236).
+ */
+export function escapeCsvCell(v: string | number): string {
+  const raw = String(v ?? '');
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\n\r]/.test(neutralized)
+    ? `"${neutralized.replace(/"/g, '""')}"`
+    : neutralized;
+}
+
+/**
  * Serializes FlightRecord rows into downloadable RFC-4180 CSV text
  * with CWE-1236 spreadsheet formula neutralization.
  */
@@ -1087,14 +1099,6 @@ export function flightsToCsv(flights: FlightRecord[]): string {
     'Calibrated',
   ];
 
-  const esc = (v: string | number) => {
-    const raw = String(v ?? '');
-    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
-    return /[",\n\r]/.test(neutralized)
-      ? `"${neutralized.replace(/"/g, '""')}"`
-      : neutralized;
-  };
-
   const rows = flights.map((f) =>
     [
       f.timestampUtc,
@@ -1112,7 +1116,7 @@ export function flightsToCsv(flights: FlightRecord[]): string {
       f.source ?? 'demo',
       f.calibrated === false ? 'NO (EST.)' : 'YES',
     ]
-      .map(esc)
+      .map(escapeCsvCell)
       .join(',')
   );
 

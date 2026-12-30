@@ -302,3 +302,13 @@ export interface ConnectionTestResult {
     alerts: boolean;
   };
 }
+
+export interface TelemetrySamplePoint {
+  timestampUtc: string;
+  runway: RunwayId;
+  fps: number;
+  latencyMs: number;
+  aircraftCount: number;
+  vehicleCount: number;
+  wildlifeCount: number;
+}

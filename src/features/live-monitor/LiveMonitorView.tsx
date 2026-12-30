@@ -1,18 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BoxSelect,
-  Compass,
-  Minus,
+  Activity,
+  AlertTriangle,
+  Eye,
   Pause,
   Play,
-  Scan,
-  ShieldAlert,
-  ShieldCheck,
+  RotateCcw,
   SlidersHorizontal,
-  TriangleAlert,
   X,
 } from 'lucide-react';
-import { RunwayViewport } from './RunwayViewport';
+import { ProvenanceBadge } from '../../components/ProvenanceBadge';
 import type { DetectorEngineStatus } from '../../services/videoDetector';
 import type {
   ActiveTrack,
@@ -29,8 +26,8 @@ import type {
   VideoSourceMeta,
 } from '../../types/aviation';
 import { DEFAULT_DETECTOR_SETTINGS } from '../../utils/cvTracker';
-import { MAX_EVENTS_BUFFER } from '../../utils/runwayStore';
 import { RunwaySchematic } from './RunwaySchematic';
+import { RunwayViewport } from './RunwayViewport';
 
 interface LiveMonitorViewProps {
   runway: RunwayId;
@@ -42,6 +39,7 @@ interface LiveMonitorViewProps {
   movementsToday: number;
   lastRotSec: number;
   latencyMs: number;
+  fps?: number;
   activeAlertsCount: number;
   operatingMode: OperatingMode;
   monitoringState: MonitoringState;
@@ -74,24 +72,7 @@ interface LiveMonitorViewProps {
   onAutoIncursionAlert: (alert: HazardAlert) => void;
 }
 
-const SEVERITY_TEXT: Record<LiveEvent['severity'], { label: string; className: string }> = {
-  info: {
-    label: 'TRACK',
-    className: 'text-[#2563EB] dark:text-[#60A5FA]',
-  },
-  success: {
-    label: 'CLEAR',
-    className: 'text-[#059669] dark:text-[#34D399]',
-  },
-  warning: {
-    label: 'CAUTION',
-    className: 'text-[#D97706] dark:text-[#FBBF24]',
-  },
-  critical: {
-    label: 'ALERT',
-    className: 'text-[#DC2626] dark:text-[#F87171]',
-  },
-};
+type EventFilter = 'all' | 'critical' | 'warning' | 'info';
 
 export function LiveMonitorView({
   runway,
@@ -103,6 +84,7 @@ export function LiveMonitorView({
   movementsToday,
   lastRotSec,
   latencyMs,
+  fps = 0,
   activeAlertsCount,
   operatingMode,
   monitoringState,
@@ -119,347 +101,308 @@ export function LiveMonitorView({
   onSnapshotCaptured,
   onAutoIncursionAlert,
 }: LiveMonitorViewProps) {
-  const [tuningOpen, setTuningOpen] = useState(false);
   const [selectedTrackId, setSelectedTrackId] = useState<string | null>(null);
-  const [tickerFilter, setTickerFilter] = useState<'all' | 'critical' | 'warning' | 'info'>('all');
-  const [frozenEvents, setFrozenEvents] = useState<LiveEvent[] | null>(null);
+  const [tuningOpen, setTuningOpen] = useState(false);
+  const [eventFilter, setEventFilter] = useState<EventFilter>('all');
+  const [tickerHeld, setTickerHeld] = useState(false);
+  const [heldEvents, setHeldEvents] = useState<LiveEvent[]>([]);
+  const tuningPopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setSelectedTrackId(null);
+  }, [runway]);
+
+  useEffect(() => {
+    if (selectedTrackId && !tracks.some((t) => t.id === selectedTrackId)) {
+      setSelectedTrackId(null);
+    }
+  }, [tracks, selectedTrackId]);
+
+  useEffect(() => {
+    if (!tuningOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (tuningPopoverRef.current && !tuningPopoverRef.current.contains(e.target as Node)) {
+        setTuningOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [tuningOpen]);
+
+  const counts = useMemo(() => {
+    let aircraft = 0;
+    let vehicle = 0;
+    let wildlife = 0;
+    let person = 0;
+    let motion = 0;
+    let confSum = 0;
+    for (const t of tracks) {
+      confSum += t.confidence;
+      if (t.objectClass === 'aircraft') aircraft += 1;
+      else if (t.objectClass === 'vehicle') vehicle += 1;
+      else if (t.objectClass === 'wildlife') wildlife += 1;
+      else if (t.objectClass === 'person') person += 1;
+      else if (t.objectClass === 'motion') motion += 1;
+    }
+    const meanConf = tracks.length > 0 ? Math.round((confSum / tracks.length) * 100) : null;
+    return { aircraft, vehicle, wildlife, person, motion, meanConf };
+  }, [tracks]);
+
+  const selectedTrack = useMemo(
+    () => (selectedTrackId ? tracks.find((t) => t.id === selectedTrackId) ?? null : null),
+    [tracks, selectedTrackId]
+  );
 
   const displayedEvents = useMemo(() => {
-    const source = frozenEvents ?? events;
-    if (tickerFilter === 'all') return source;
-    return source.filter((e) => e.severity === tickerFilter);
-  }, [frozenEvents, events, tickerFilter]);
+    const source = tickerHeld ? heldEvents : events;
+    if (eventFilter === 'all') return source;
+    if (eventFilter === 'warning') {
+      return source.filter((e) => e.severity === 'warning');
+    }
+    if (eventFilter === 'critical') {
+      return source.filter((e) => e.severity === 'critical');
+    }
+    return source.filter((e) => e.severity === 'info' || e.severity === 'success');
+  }, [tickerHeld, heldEvents, events, eventFilter]);
 
-  const activeAircraftCount = tracks.filter((t) => t.objectClass === 'aircraft').length;
-  const activeRotTrack = tracks.find((t) => t.objectClass === 'aircraft' && t.inRoi);
-  const displayedRot = activeRotTrack ? activeRotTrack.rotSec : lastRotSec;
-  const detectorLabel =
-    engineStatus === 'backend_onnx'
-      ? 'YOLO11m ONNX'
-      : operatingMode === 'backend' && connectionState === 'connected'
-      ? 'YOLO11m backend'
-      : engineStatus === 'coco_ssd_ready'
-      ? detectorSettings.modelBase === 'mobilenet_v2'
-        ? 'COCO-SSD Accurate'
-        : 'COCO-SSD Fast'
-      : engineStatus === 'motion_fallback'
-      ? 'Motion CV'
-      : latencyMs > 0
-      ? 'Loading model'
-      : 'Standby';
+  const handleToggleTickerHold = () => {
+    if (!tickerHeld) {
+      setHeldEvents(events);
+      setTickerHeld(true);
+    } else {
+      setTickerHeld(false);
+    }
+  };
 
-  const hudToggles: Array<{
-    key: keyof OverlayConfig;
-    label: string;
-    icon: typeof Scan;
-  }> = [
-    { key: 'showRoi', label: 'Runway ROI', icon: Scan },
-    { key: 'showTdz', label: 'Dep / TDZ Line', icon: Minus },
-    { key: 'showTracks', label: 'Track IDs', icon: BoxSelect },
-    { key: 'showVectors', label: 'Motion Vector', icon: Compass },
-  ];
+  const isBackendOffline =
+    operatingMode === 'backend' &&
+    (connectionState === 'offline' || monitoringState === 'OFFLINE');
 
-  const isFeedLive = monitoringState === 'LOCAL_CV_LIVE' || monitoringState === 'BACKEND_LIVE';
-
-  const riskBadge =
+  const statusBadge =
     riskAssessment.level === 'INCURSION'
       ? {
-          label: 'INCURSION',
-          icon: ShieldAlert,
-          badgeClass:
-            'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] dark:border-[#991B1B] dark:bg-[#7F1D1D]/40 dark:text-[#FCA5A5]',
-          barClass: 'bg-[#DC2626]',
-          textClass: 'text-[#DC2626] dark:text-[#F87171]',
+          text: 'INCURSION',
+          cls: 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#F87171]',
         }
       : riskAssessment.level === 'CAUTION'
-      ? {
-          label: 'CAUTION',
-          icon: TriangleAlert,
-          badgeClass:
-            'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/40 dark:text-[#FCD34D]',
-          barClass: 'bg-[#D97706]',
-          textClass: 'text-[#D97706] dark:text-[#FBBF24]',
-        }
-      : !isFeedLive
-      ? {
-          label: monitoringState === 'OFFLINE' ? 'OFFLINE' : 'STANDBY',
-          icon: Minus,
-          badgeClass:
-            'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]',
-          barClass: 'bg-[#94A3B8]',
-          textClass: 'text-[#64748B] dark:text-[#94A3B8]',
-        }
-      : {
-          label: 'CLEAR',
-          icon: ShieldCheck,
-          badgeClass:
-            'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857] dark:border-[#065F46] dark:bg-[#064E3B]/40 dark:text-[#6EE7B7]',
-          barClass: 'bg-[#059669]',
-          textClass: 'text-[#059669] dark:text-[#34D399]',
-        };
-
-  const RiskIcon = riskBadge.icon;
-  const confirmTarget = Math.max(2, detectorSettings.incursionConfirmFrames);
-  const persistenceRatio = Math.min(100, (riskAssessment.persistenceFrames / confirmTarget) * 100);
+        ? {
+            text: 'CAUTION',
+            cls: 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40 dark:text-[#FBBF24]',
+          }
+        : tracks.length > 0
+          ? {
+              text: 'OCCUPIED',
+              cls: 'border-[#BFDBFE] bg-[#EFF6FF] text-[#2563EB] dark:border-[#1E3A8A] dark:bg-[#1E3A8A]/30 dark:text-[#60A5FA]',
+            }
+          : {
+              text: 'CLEAR',
+              cls: 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40 dark:text-[#4ADE80]',
+            };
 
   return (
-    <div className="space-y-5">
-      {/* Page header row + HUD toggle controls (with non-shifting floating Tuning panel) */}
-      <div className="relative flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F8FAFC]">
-            Live Monitor
-          </h1>
-          <p className="mt-0.5 text-[13px] text-[#64748B] dark:text-[#94A3B8] sm:whitespace-nowrap">
-            Real-time tracking, ROT &amp; incursion monitoring
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            <span className="font-mono font-medium text-[#0F172A] dark:text-[#E2E8F0] whitespace-nowrap">
-              {runway}
-            </span>
-          </p>
-        </div>
-
-        {/* Consolidated 2-group toolbar: Canvas Overlays | Operator Tuning */}
+    <div className="space-y-3">
+      {isBackendOffline && (
         <div
-          className="flex flex-wrap items-center gap-1.5 lg:flex-nowrap"
-          role="group"
-          aria-label="Vector HUD overlay toggles"
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FCD34D] bg-[#FFFBEB] px-3.5 py-2 text-xs text-[#92400E] dark:border-[#78350F] dark:bg-[#451A03]/30 dark:text-[#FDE68A]"
         >
-          {hudToggles.map((item) => {
-            const Icon = item.icon;
-            const enabled = overlays[item.key];
-            return (
-              <button
-                key={item.key}
-                type="button"
-                aria-pressed={enabled}
-                onClick={() => onToggleOverlay(item.key)}
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  enabled
-                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E293B] dark:text-[#93C5FD]'
-                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#64748B] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#94A3B8] dark:hover:text-[#F1F5F9]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                {item.label}
-              </button>
-            );
-          })}
-
-          <span className="mx-1 hidden sm:inline-block h-5 w-px bg-[#E2E8F0] dark:bg-[#334155]" aria-hidden="true" />
-
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#F59E0B]" />
+            <span>
+              Backend server unreachable at{' '}
+              <code className="rounded bg-[#FFFFFF]/80 px-1 py-0.5 font-mono text-[11px] dark:bg-[#0F172A]">
+                {backendUrl}
+              </code>
+              . Upload local video to test client CV or switch to Local CV mode.
+            </span>
+          </div>
           <button
             type="button"
-            aria-label="Detection Tuning"
-            aria-expanded={tuningOpen}
-            onClick={() => setTuningOpen((open) => !open)}
-            className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-              tuningOpen
-                ? 'border-[#0F172A] bg-[#0F172A] text-white dark:border-[#60A5FA] dark:bg-[#1E3A8A] dark:text-[#DBEAFE]'
-                : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#334155] dark:bg-[#0F172A] dark:text-[#E2E8F0] dark:hover:bg-[#1E293B]'
-            }`}
+            onClick={onSwitchToSimulation}
+            className="rounded border border-[#F59E0B] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#92400E] transition hover:bg-[#FEF3C7] dark:bg-[#17243A] dark:text-[#FDE68A]"
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-            Tuning
+            Switch to Local CV
           </button>
         </div>
+      )}
 
-        {/* Floating non-layout-shifting Tuning popover */}
-        {tuningOpen && (
-          <section
-            aria-label="Detection tuning controls"
-            className="absolute right-0 top-full z-40 mt-2 w-[min(92vw,44rem)] rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] p-4 shadow-xl dark:border-[#334155] dark:bg-[#0F172A]"
+      {riskAssessment.level === 'INCURSION' && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FCA5A5] bg-[#FEF2F2] px-3.5 py-2 text-xs text-[#991B1B] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40 dark:text-[#FCA5A5]"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-[#DC4444]" />
+            <span className="font-semibold">Runway Incursion Risk:</span>
+            <span>{riskAssessment.reason}</span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenAlerts}
+            className="rounded border border-[#FCA5A5] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#DC4444] transition hover:bg-[#FEE2E2] dark:bg-[#17243A]"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F1F5F9] dark:border-[#1E293B]">
-              <div>
-                <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Detection &amp; Incursion Debounce Tuning
-                </h2>
-                <p className="text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                  Adjust confidence, NMS suppression, and multi-frame confirmation without shifting layout.
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => onUpdateDetectorSettings(DEFAULT_DETECTOR_SETTINGS)}
-                  className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#CBD5E1] cursor-pointer whitespace-nowrap"
-                >
-                  Reset Defaults
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTuningOpen(false)}
-                  aria-label="Close tuning panel"
-                  className="flex h-7 w-7 items-center justify-center rounded-md text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
+            Review Safety Queue ({activeAlertsCount})
+          </button>
+        </div>
+      )}
 
-            <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              <label className="block">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                  <span>Confidence</span>
-                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                    {Math.round(detectorSettings.confidenceThreshold * 100)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={0.85}
-                  step={0.01}
-                  value={detectorSettings.confidenceThreshold}
-                  onChange={(e) =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      confidenceThreshold: Number(e.target.value),
-                    })
-                  }
-                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-                />
-              </label>
-
-              <label className="block">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                  <span>NMS IoU</span>
-                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                    {detectorSettings.nmsIouThreshold.toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0.2}
-                  max={0.75}
-                  step={0.01}
-                  value={detectorSettings.nmsIouThreshold}
-                  onChange={(e) =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      nmsIouThreshold: Number(e.target.value),
-                    })
-                  }
-                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-                />
-              </label>
-
-              <label className="block">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                  <span>Confirm Frames</span>
-                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                    {detectorSettings.incursionConfirmFrames}f
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={2}
-                  max={8}
-                  step={1}
-                  value={detectorSettings.incursionConfirmFrames}
-                  onChange={(e) =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      incursionConfirmFrames: Number(e.target.value),
-                    })
-                  }
-                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-                />
-              </label>
-
-              <label className="block">
-                <div className="flex items-center justify-between text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                  <span>Motion Diff</span>
-                  <span className="font-mono tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                    {detectorSettings.motionDiffThreshold}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={18}
-                  max={55}
-                  step={1}
-                  value={detectorSettings.motionDiffThreshold}
-                  onChange={(e) =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      motionDiffThreshold: Number(e.target.value),
-                    })
-                  }
-                  className="mt-1.5 w-full accent-[#2563EB] cursor-pointer"
-                />
-              </label>
-
-              <div>
-                <span className="block text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1]">
-                  CV Model Backbone
-                </span>
-                <div className="mt-1.5 grid grid-cols-2 gap-1 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 dark:border-[#334155] dark:bg-[#0B1120]">
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px]">
+        {/* Left Column: Overlay Strip + Video + Controls + 2D Plan View */}
+        <div className="min-w-0 space-y-3">
+          <div className="relative flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3 py-2 dark:border-[#1E293B] dark:bg-[#0F172A]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+                <Eye className="h-3.5 w-3.5" />
+                Overlays
+              </span>
+              {(
+                [
+                  ['showRoi', 'Runway ROI'],
+                  ['showTdz', 'TDZ Line'],
+                  ['showTracks', 'Tracking IDs'],
+                  ['showVectors', 'Motion Vectors'],
+                ] as const
+              ).map(([key, label]) => {
+                const active = overlays[key];
+                return (
                   <button
+                    key={key}
                     type="button"
-                    onClick={() =>
-                      onUpdateDetectorSettings({
-                        ...detectorSettings,
-                        modelBase: 'lite_mobilenet_v2',
-                      })
-                    }
-                    className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      detectorSettings.modelBase === 'lite_mobilenet_v2'
-                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                        : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
+                    onClick={() => onToggleOverlay(key)}
+                    aria-pressed={active}
+                    className={`rounded-md border px-2 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:border-[#3B82F6] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                        : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]'
                     }`}
                   >
-                    Fast
+                    {label}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateDetectorSettings({
-                        ...detectorSettings,
-                        modelBase: 'mobilenet_v2',
-                      })
-                    }
-                    className={`rounded px-1.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                      detectorSettings.modelBase === 'mobilenet_v2'
-                        ? 'bg-[#FFFFFF] text-[#0F172A] shadow-xs dark:bg-[#1E293B] dark:text-[#F8FAFC]'
-                        : 'text-[#64748B] hover:text-[#0F172A] dark:text-[#94A3B8]'
-                    }`}
-                  >
-                    Accurate
-                  </button>
-                </div>
-              </div>
-
-              <label className="flex items-center justify-between gap-2 rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 cursor-pointer dark:border-[#334155] dark:bg-[#0B1120]">
-                <div>
-                  <div className="text-[11px] font-medium text-[#0F172A] dark:text-[#F8FAFC]">
-                    Auto-Capture
-                  </div>
-                  <div className="text-[10px] text-[#64748B] dark:text-[#94A3B8]">
-                    Save incursion frames
-                  </div>
-                </div>
-                <input
-                  type="checkbox"
-                  checked={detectorSettings.autoCaptureIncursions}
-                  onChange={(e) =>
-                    onUpdateDetectorSettings({
-                      ...detectorSettings,
-                      autoCaptureIncursions: e.target.checked,
-                    })
-                  }
-                  className="h-4 w-4 accent-[#2563EB] cursor-pointer"
-                />
-              </label>
+                );
+              })}
             </div>
-          </section>
-        )}
-      </div>
 
-      {/* Main split: Wide Video Viewport + Right Risk Matrix & Live Event Ticker */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12 items-start">
-        <div className="xl:col-span-8 flex flex-col gap-4">
+            <div className="flex items-center gap-2" ref={tuningPopoverRef}>
+              <ProvenanceBadge source={operatingMode === 'backend' ? 'backend' : 'local_cv'} />
+              <button
+                type="button"
+                onClick={() => setTuningOpen((v) => !v)}
+                aria-expanded={tuningOpen}
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                  tuningOpen
+                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#2563EB] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
+                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#172033] hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#E2E8F0]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                Tuning
+              </button>
+
+              {tuningOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Quick Detection Tuning"
+                  className="absolute right-0 top-[calc(100%+6px)] z-40 w-80 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 shadow-lg dark:border-[#1E293B] dark:bg-[#0F172A]"
+                >
+                  <div className="mb-2.5 flex items-center justify-between border-b border-[#E2E8F0] pb-2 dark:border-[#1E293B]">
+                    <span className="text-xs font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                      Detector Thresholds
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onUpdateDetectorSettings(DEFAULT_DETECTOR_SETTINGS)}
+                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-[#64748B] hover:bg-[#F4F6F9] hover:text-[#172033] dark:hover:bg-[#17243A]"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setTuningOpen(false)}
+                        aria-label="Close tuning popover"
+                        className="rounded p-0.5 text-[#64748B] hover:bg-[#F4F6F9]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 text-xs">
+                    <label className="block">
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-[#64748B]">Confidence Threshold</span>
+                        <span className="font-mono font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                          {Math.round(detectorSettings.confidenceThreshold * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.15"
+                        max="0.85"
+                        step="0.05"
+                        value={detectorSettings.confidenceThreshold}
+                        onChange={(e) =>
+                          onUpdateDetectorSettings({
+                            ...detectorSettings,
+                            confidenceThreshold: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#2563EB]"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-[#64748B]">NMS IoU Threshold</span>
+                        <span className="font-mono font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                          {detectorSettings.nmsIouThreshold.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="0.20"
+                        max="0.75"
+                        step="0.05"
+                        value={detectorSettings.nmsIouThreshold}
+                        onChange={(e) =>
+                          onUpdateDetectorSettings({
+                            ...detectorSettings,
+                            nmsIouThreshold: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#2563EB]"
+                      />
+                    </label>
+
+                    <label className="block">
+                      <div className="mb-1 flex justify-between text-[11px]">
+                        <span className="text-[#64748B]">Incursion Confirm Frames</span>
+                        <span className="font-mono font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                          {detectorSettings.incursionConfirmFrames} frames
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min="2"
+                        max="8"
+                        step="1"
+                        value={detectorSettings.incursionConfirmFrames}
+                        onChange={(e) =>
+                          onUpdateDetectorSettings({
+                            ...detectorSettings,
+                            incursionConfirmFrames: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[#2563EB]"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
           <RunwayViewport
             runway={runway}
             tracks={tracks}
@@ -469,309 +412,318 @@ export function LiveMonitorView({
             connectionState={connectionState}
             detectorSettings={detectorSettings}
             onSwitchToSimulation={onSwitchToSimulation}
+            selectedTrackId={selectedTrackId}
+            onSelectTrack={setSelectedTrackId}
             onDetectionUpdate={onDetectionUpdate}
             onVideoStatusChange={onVideoStatusChange}
             onSnapshotCaptured={onSnapshotCaptured}
             onAutoIncursionAlert={onAutoIncursionAlert}
-            selectedTrackId={selectedTrackId}
-            onSelectTrack={setSelectedTrackId}
           />
 
           <RunwaySchematic
             runway={runway}
             tracks={tracks}
-            monitoringState={monitoringState}
+            riskLevel={riskAssessment.level}
             selectedTrackId={selectedTrackId}
             onSelectTrack={setSelectedTrackId}
           />
 
-          {/* KPI strip directly below the viewport */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-              <div className="text-[12px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                Active Aircraft
-              </div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                {activeAircraftCount}
-              </div>
-              <div className="mt-0.5 font-mono text-[11px] text-[#2563EB] dark:text-[#60A5FA] tabular-nums whitespace-nowrap">
-                {activeRotTrack
-                  ? `${activeRotTrack.id} in ROI`
-                  : latencyMs > 0 || tracks.length > 0
-                  ? 'Scanning feed'
-                  : 'Awaiting feed'}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-3.5 py-2 text-[11px] text-[#64748B] dark:border-[#1E293B] dark:bg-[#0F172A] dark:text-[#94A3B8]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span>
+                Engine:{' '}
+                <strong className="font-mono text-[#172033] dark:text-[#E2E8F0]">
+                  {operatingMode === 'backend' || engineStatus === 'backend_onnx'
+                    ? 'FastAPI YOLO11m'
+                    : engineStatus === 'coco_ssd_ready'
+                      ? 'TF.js COCO-SSD'
+                      : engineStatus === 'initializing'
+                        ? 'Initializing CV...'
+                        : 'Motion Fallback'}
+                </strong>
+              </span>
+              <span>
+                Recorded Flights:{' '}
+                <strong className="font-mono tabular-nums text-[#172033] dark:text-[#E2E8F0]">
+                  {movementsToday}
+                </strong>
+              </span>
+              <span>
+                Unresolved Alerts:{' '}
+                <strong className="font-mono tabular-nums text-[#172033] dark:text-[#E2E8F0]">
+                  {activeAlertsCount}
+                </strong>
+              </span>
             </div>
-
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-              <div className="text-[12px] font-medium text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-                {activeRotTrack ? 'Live ROT (sec)' : 'Last ROT (sec)'}
-              </div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                {displayedRot > 0 ? displayedRot.toFixed(1) : '—'}
-              </div>
-              <div className="mt-0.5 font-mono text-[11px] text-[#059669] dark:text-[#34D399] tabular-nums whitespace-nowrap">
-                Target &le; 50.0s
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-              <div className="text-[12px] font-medium text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-                Movements
-              </div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                {movementsToday}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-                Archive entries
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]">
-              <div className="text-[12px] font-medium text-[#64748B] dark:text-[#94A3B8] whitespace-nowrap">
-                Inference Latency
-              </div>
-              <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC] whitespace-nowrap">
-                {latencyMs.toFixed(1)}
-                <span className="ml-0.5 text-[13px] font-normal text-[#64748B] dark:text-[#94A3B8]">
-                  ms
-                </span>
-              </div>
-              <div
-                title={
-                  detectorLabel === 'Standby'
-                    ? 'TF.js COCO-SSD model lazy-loads only when a video is added'
-                    : detectorLabel
-                }
-                className="mt-0.5 truncate font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]"
-              >
-                {detectorLabel}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={onOpenAlerts}
-              className="col-span-2 sm:col-span-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-3.5 text-left transition-colors hover:border-[#CBD5E1] dark:border-[#1E293B] dark:bg-[#0F172A] dark:hover:border-[#334155] cursor-pointer"
-            >
-              <div className="text-[12px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                Active Alerts
-              </div>
-              <div
-                className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${
-                  activeAlertsCount > 0
-                    ? 'text-[#DC2626] dark:text-[#F87171]'
-                    : 'text-[#059669] dark:text-[#34D399]'
-                }`}
-              >
-                {activeAlertsCount}
-              </div>
-              <div className="mt-0.5 text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                {activeAlertsCount > 0 ? 'View FOD & Wildlife' : 'All sectors clear'}
-              </div>
-            </button>
+            <span className="font-mono text-[10px]">
+              Speed &amp; ROT are pixel-derived estimates until homography calibration
+            </span>
           </div>
         </div>
 
-        {/* Right column: RIMCAS Risk Matrix + Live Event Ticker */}
-        <div className="xl:col-span-4 flex flex-col gap-4">
+        {/* Right Column: Detection Information Panel + Event Log */}
+        <aside className="flex min-w-0 flex-col gap-3">
           <section
-            aria-label="Runway risk and separation matrix"
-            className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-4 dark:border-[#1E293B] dark:bg-[#0F172A]"
+            aria-label="Real-time detection telemetry"
+            className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                Runway Risk Matrix
-              </h2>
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5 dark:border-[#1E293B]">
+              <div>
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#172033] dark:text-[#F1F5F9]">
+                  Detection Telemetry
+                </h2>
+                <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  Active frame inference summary
+                </p>
+              </div>
               <span
-                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${riskBadge.badgeClass}`}
+                className={`rounded border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${statusBadge.cls}`}
               >
-                <RiskIcon className="h-3 w-3" aria-hidden="true" />
-                {riskBadge.label}
+                {statusBadge.text}
               </span>
             </div>
 
-            <p className="mt-2 text-[12px] leading-snug text-[#475569] dark:text-[#CBD5E1]">
-              {riskAssessment.reason}
-            </p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Aircraft
+                </div>
+                <div className="mt-0.5 font-mono text-lg font-semibold text-[#2563EB] tabular-nums dark:text-[#60A5FA]">
+                  {counts.aircraft}
+                </div>
+              </div>
 
-            <div className="mt-3 grid grid-cols-4 divide-x divide-[#F1F5F9] rounded-md border border-[#E2E8F0] bg-[#F8FAFC] dark:divide-[#1E293B] dark:border-[#334155] dark:bg-[#0B1120]">
-              <div className="px-2.5 py-2">
-                <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                  Surface
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Vehicles
                 </div>
-                <div className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {riskAssessment.surfaceAircraftCount}
-                </div>
-              </div>
-              <div className="px-2.5 py-2">
-                <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                  Airborne
-                </div>
-                <div className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {riskAssessment.airborneAircraftCount}
+                <div className="mt-0.5 font-mono text-lg font-semibold text-[#F59E0B] tabular-nums dark:text-[#FBBF24]">
+                  {counts.vehicle}
                 </div>
               </div>
-              <div className="px-2.5 py-2">
-                <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                  Wildlife
+
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Wildlife / Motion
                 </div>
-                <div className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {riskAssessment.wildlifeCount}
+                <div className="mt-0.5 flex items-baseline gap-1.5 font-mono text-lg font-semibold tabular-nums">
+                  <span className="text-[#0F9D91] dark:text-[#2DD4BF]">{counts.wildlife}</span>
+                  <span className="text-xs text-[#64748B]">/</span>
+                  <span className="text-[#64748B]">{counts.motion}</span>
                 </div>
               </div>
-              <div className="px-2.5 py-2">
-                <div className="text-[10px] font-medium text-[#64748B] dark:text-[#94A3B8]">
-                  Min Sep
+
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Mean Confidence
                 </div>
-                <div className="mt-0.5 font-mono text-[14px] font-semibold tabular-nums text-[#0F172A] dark:text-[#F8FAFC]">
-                  {riskAssessment.minSeparationPct !== null
-                    ? `${riskAssessment.minSeparationPct.toFixed(0)}%`
-                    : '—'}
+                <div className="mt-0.5 font-mono text-lg font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                  {counts.meanConf !== null ? `${counts.meanConf}%` : '—'}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Processing FPS
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                  {fps > 0 ? `${fps.toFixed(1)} fps` : '—'}
+                </div>
+              </div>
+
+              <div className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9] px-3 py-2 dark:border-[#1E293B] dark:bg-[#17243A]">
+                <div className="text-[10px] font-medium uppercase tracking-wide text-[#64748B] dark:text-[#94A3B8]">
+                  Latency / Last ROT
+                </div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[#172033] tabular-nums dark:text-[#E2E8F0]">
+                  {latencyMs > 0 ? `${Math.round(latencyMs)} ms` : '—'}
+                  <span className="mx-1 text-[#94A3B8]">·</span>
+                  {lastRotSec > 0 ? `${lastRotSec}s` : '—'}
                 </div>
               </div>
             </div>
 
-            <div className="mt-3">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[#64748B] dark:text-[#94A3B8]">
-                  Alert Persistence Debounce
+            <div className="mt-3.5 border-t border-[#E2E8F0] pt-3 dark:border-[#1E293B]">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#94A3B8]">
+                  Active Tracking IDs ({tracks.length})
                 </span>
-                <span className={`font-mono font-medium tabular-nums ${riskBadge.textClass}`}>
-                  {riskAssessment.persistenceFrames}/{confirmTarget} frames
-                </span>
+                {counts.person > 0 && (
+                  <span className="font-mono text-[10px] text-[#64748B]">
+                    Personnel: {counts.person}
+                  </span>
+                )}
               </div>
-              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#1E293B]">
-                <div
-                  className={`h-full transition-all duration-150 ${riskBadge.barClass}`}
-                  style={{ width: `${riskAssessment.persistenceFrames > 0 ? Math.max(12, persistenceRatio) : 0}%` }}
-                />
-              </div>
-              {riskAssessment.conflictTrackIds.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                  <span>Tracked pair:</span>
-                  {riskAssessment.conflictTrackIds.map((tid) => (
+
+              {tracks.length === 0 ? (
+                <p className="rounded-md border border-dashed border-[#E2E8F0] bg-[#F4F6F9]/60 px-3 py-2.5 text-center text-[11px] text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A]/40 dark:text-[#94A3B8]">
+                  Awaiting video frames or live telemetry.
+                </p>
+              ) : (
+                <div className="console-scroll max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                  {tracks.map((t) => {
+                    const isSelected = selectedTrackId === t.id;
+                    const dotColor = t.incursionAlert
+                      ? 'bg-[#DC4444]'
+                      : t.objectClass === 'aircraft'
+                        ? 'bg-[#2563EB]'
+                        : t.objectClass === 'vehicle'
+                          ? 'bg-[#F59E0B]'
+                          : t.objectClass === 'wildlife'
+                            ? 'bg-[#0F9D91]'
+                            : 'bg-[#64748B]';
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setSelectedTrackId(isSelected ? null : t.id)}
+                        className={`flex w-full items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-xs transition ${
+                          isSelected
+                            ? 'border-[#2563EB] bg-[#EFF6FF] dark:border-[#3B82F6] dark:bg-[#1E3A8A]/35'
+                            : 'border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F4F6F9] dark:border-[#1E293B] dark:bg-[#0F172A] dark:hover:bg-[#17243A]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className={`h-2 w-2 shrink-0 rounded-full ${dotColor}`} />
+                          <span className="font-mono font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                            {t.id}
+                          </span>
+                          <span className="truncate text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                            {t.callsign || t.aircraftType}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                          <span className="rounded bg-[#F4F6F9] px-1.5 py-0.5 text-[10px] text-[#64748B] dark:bg-[#17243A] dark:text-[#94A3B8]">
+                            {t.phase}
+                          </span>
+                          <span className="font-semibold text-[#172033] dark:text-[#E2E8F0]">
+                            {Math.round(t.confidence * 100)}%
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {selectedTrack && (
+                <div className="mt-2.5 rounded-md border border-[#BFDBFE] bg-[#EFF6FF]/60 p-2.5 text-[11px] dark:border-[#1E3A8A] dark:bg-[#1E3A8A]/25">
+                  <div className="mb-1 flex items-center justify-between font-mono font-semibold text-[#172033] dark:text-[#F1F5F9]">
+                    <span>
+                      {selectedTrack.id} · {selectedTrack.callsign || selectedTrack.aircraftType}
+                    </span>
                     <button
-                      key={tid}
                       type="button"
-                      onClick={() => setSelectedTrackId(selectedTrackId === tid ? null : tid)}
-                      className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
-                        selectedTrackId === tid
-                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8] dark:border-[#3B82F6] dark:bg-[#1E3A8A]/40 dark:text-[#93C5FD]'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] hover:border-[#CBD5E1] dark:border-[#334155] dark:bg-[#0B1120] dark:text-[#E2E8F0]'
-                      }`}
+                      onClick={() => setSelectedTrackId(null)}
+                      className="text-[#64748B] hover:text-[#172033]"
+                      aria-label="Clear selected track"
                     >
-                      {tid}
+                      <X className="h-3.5 w-3.5" />
                     </button>
-                  ))}
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10px] text-[#64748B] tabular-nums dark:text-[#94A3B8]">
+                    <span>Phase: {selectedTrack.phase}</span>
+                    <span>Zone: {selectedTrack.inRoi ? 'INSIDE ROI' : 'OUTSIDE ROI'}</span>
+                    <span>Est Speed: ~{Math.round(selectedTrack.speedKt)} px/s</span>
+                    <span>ROT Timer: {selectedTrack.rotSec}s</span>
+                  </div>
                 </div>
               )}
             </div>
           </section>
 
           <section
-            aria-label="Live event ticker"
-            className="flex flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] dark:border-[#1E293B] dark:bg-[#0F172A] overflow-hidden"
+            aria-label="Detection event stream"
+            className="flex min-h-0 flex-1 flex-col rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-3.5 dark:border-[#1E293B] dark:bg-[#0F172A]"
           >
-            <div className="border-b border-[#E2E8F0] px-4 py-3 dark:border-[#1E293B]">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-[13px] font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
-                  Live Event Ticker
+            <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] pb-2 dark:border-[#1E293B]">
+              <div className="flex items-center gap-1.5">
+                <Activity className="h-3.5 w-3.5 text-[#2563EB]" />
+                <h2 className="text-xs font-semibold uppercase tracking-wider text-[#172033] dark:text-[#F1F5F9]">
+                  Event Log
                 </h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFrozenEvents(frozenEvents ? null : [...events])}
-                    aria-pressed={Boolean(frozenEvents)}
-                    className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer ${
-                      frozenEvents
-                        ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309] dark:border-[#92400E] dark:bg-[#78350F]/30 dark:text-[#FCD34D]'
-                        : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B] hover:text-[#0F172A] dark:border-[#334155] dark:bg-[#1E293B] dark:text-[#94A3B8]'
-                    }`}
-                  >
-                    {frozenEvents ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
-                    {frozenEvents ? 'Resume' : 'Hold'}
-                  </button>
-                  <span className="font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                    {displayedEvents.length}{eventsTruncated ? `/${MAX_EVENTS_BUFFER}` : ''}
-                  </span>
-                </div>
               </div>
-
-              <div className="mt-2 flex items-center gap-1" role="group" aria-label="Filter ticker severity">
-                {(
-                  [
-                    { key: 'all', label: 'All' },
-                    { key: 'critical', label: 'Alert' },
-                    { key: 'warning', label: 'Caution' },
-                    { key: 'info', label: 'Track' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    aria-pressed={tickerFilter === item.key}
-                    onClick={() => setTickerFilter(item.key)}
-                    className={`rounded px-2 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer ${
-                      tickerFilter === item.key
-                        ? 'bg-[#0F172A] text-white dark:bg-[#2563EB]'
-                        : 'text-[#64748B] hover:bg-slate-100 hover:text-[#0F172A] dark:text-[#94A3B8] dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+              <button
+                type="button"
+                onClick={handleToggleTickerHold}
+                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition ${
+                  tickerHeld
+                    ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#B45309] dark:bg-[#451A03]/40 dark:text-[#FBBF24]'
+                    : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]'
+                }`}
+              >
+                {tickerHeld ? <Play className="h-2.5 w-2.5" /> : <Pause className="h-2.5 w-2.5" />}
+                {tickerHeld ? 'Resume' : 'Pause'}
+              </button>
             </div>
 
-            {eventsTruncated && (
-              <div className="border-b border-[#FDE68A] bg-[#FFFBEB] px-4 py-1.5 text-[11px] text-[#92400E] dark:border-[#92400E]/60 dark:bg-[#78350F]/25 dark:text-[#FCD34D]">
-                Showing newest {MAX_EVENTS_BUFFER} events (in-memory buffer cap reached).
-              </div>
-            )}
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              {(
+                [
+                  ['all', 'All'],
+                  ['critical', 'Alert'],
+                  ['warning', 'Caution'],
+                  ['info', 'Track'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setEventFilter(key)}
+                  className={`rounded px-2 py-0.5 text-[10px] font-medium transition ${
+                    eventFilter === key
+                      ? 'bg-[#2563EB] text-[#FFFFFF]'
+                      : 'bg-[#F4F6F9] text-[#64748B] hover:text-[#172033] dark:bg-[#17243A] dark:text-[#94A3B8]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+              {eventsTruncated && (
+                <span className="ml-auto font-mono text-[9px] text-[#64748B]">
+                  Buffer capped (200)
+                </span>
+              )}
+            </div>
 
-            <div className="console-scroll flex-1 max-h-[340px] overflow-y-auto divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
+            <div className="console-scroll mt-2.5 max-h-64 flex-1 space-y-1.5 overflow-y-auto pr-1">
               {displayedEvents.length === 0 ? (
-                <div className="px-4 py-8 text-center text-[12px] text-[#64748B] dark:text-[#94A3B8]">
-                  No events matching filter.
-                </div>
+                <p className="py-4 text-center text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                  No events recorded for this filter.
+                </p>
               ) : (
-                displayedEvents.map((evt) => {
-                const isSystem = evt.trackId === 'SYSTEM';
-                const sev = isSystem
-                  ? {
-                      label: 'SYSTEM',
-                      className: 'text-[#64748B] dark:text-[#94A3B8]',
-                    }
-                  : SEVERITY_TEXT[evt.severity];
-                return (
-                  <div
-                    key={evt.id}
-                    className="px-4 py-3 hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]/45 transition-colors"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className={`font-mono font-semibold ${sev.className}`}>
-                        {sev.label}
-                      </span>
-                      <span className="font-mono text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                        {evt.timestampUtc} UTC
-                      </span>
+                displayedEvents.map((ev) => {
+                  const badgeCls =
+                    ev.severity === 'critical'
+                      ? 'border-[#FCA5A5] bg-[#FEF2F2] text-[#DC4444] dark:border-[#7F1D1D] dark:bg-[#450A0A]/40'
+                      : ev.severity === 'warning'
+                        ? 'border-[#FCD34D] bg-[#FFFBEB] text-[#B45309] dark:border-[#78350F] dark:bg-[#451A03]/40'
+                        : ev.severity === 'success'
+                          ? 'border-[#BBF7D0] bg-[#F0FDF4] text-[#16A36A] dark:border-[#14532D] dark:bg-[#052E16]/40'
+                          : 'border-[#E2E8F0] bg-[#F4F6F9] text-[#64748B] dark:border-[#1E293B] dark:bg-[#17243A] dark:text-[#94A3B8]';
+                  return (
+                    <div
+                      key={ev.id}
+                      className="rounded-md border border-[#E2E8F0] bg-[#F4F6F9]/50 px-2.5 py-1.5 text-[11px] dark:border-[#1E293B] dark:bg-[#17243A]/40"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-semibold ${badgeCls}`}
+                        >
+                          {ev.trackId}
+                        </span>
+                        <span className="font-mono text-[10px] text-[#64748B] tabular-nums">
+                          {ev.timestampUtc} UTC
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[#172033] dark:text-[#E2E8F0]">{ev.message}</p>
                     </div>
-                    <p className="mt-1 text-[13px] leading-snug text-[#0F172A] dark:text-[#E2E8F0]">
-                      {evt.message}
-                    </p>
-                    <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
-                      <span>{evt.trackId}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{evt.runway}</span>
-                    </div>
-                  </div>
-                );
-              })
+                  );
+                })
               )}
             </div>
           </section>
-        </div>
+        </aside>
       </div>
     </div>
   );
